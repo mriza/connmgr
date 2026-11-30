@@ -468,8 +468,25 @@ mod platform {
         }
     }
 
-    struct SendHandle(HANDLE);
-    unsafe impl Send for SendHandle {}
+    mod send_handle {
+        use windows_sys::Win32::Foundation::HANDLE;
+
+        pub(super) struct SendHandle(HANDLE);
+
+        unsafe impl Send for SendHandle {}
+
+        impl SendHandle {
+            pub(super) fn new(handle: HANDLE) -> Self {
+                Self(handle)
+            }
+
+            pub(super) fn raw(&self) -> HANDLE {
+                self.0
+            }
+        }
+    }
+
+    use send_handle::SendHandle;
 
     pub(crate) struct IpcStream {
         handle: HANDLE,
@@ -690,22 +707,24 @@ mod platform {
             let (tx, rx) = mpsc::channel();
             let shutdown = Arc::new(AtomicBool::new(false));
             let shutdown_bg = Arc::clone(&shutdown);
-            let shutdown_event_bg = SendHandle(shutdown_event);
-            let first_pipe_bg = SendHandle(first_pipe.into_raw());
+            let shutdown_event_bg = SendHandle::new(shutdown_event);
+            let first_pipe_bg = SendHandle::new(first_pipe.into_raw());
             let addr_bg = addr.to_owned();
 
             let acceptor = thread::spawn(move || {
+                let shutdown_event_bg = shutdown_event_bg;
+                let first_pipe_bg = first_pipe_bg;
                 let accept_event =
                     unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
                 if accept_event.is_null() {
                     let err = io::Error::last_os_error();
-                    let _guard = PipeHandleGuard::new(first_pipe_bg.0);
+                    let _guard = PipeHandleGuard::new(first_pipe_bg.raw());
                     let _ = tx.send(Err(err.into()));
                     return;
                 }
                 let _accept_event_guard = HandleGuard(accept_event);
 
-                let mut current = PipeHandleGuard::new(first_pipe_bg.0);
+                let mut current = PipeHandleGuard::new(first_pipe_bg.raw());
                 loop {
                     if shutdown_bg.load(Ordering::Acquire) {
                         break;
@@ -725,7 +744,7 @@ mod platform {
                         if err == ERROR_PIPE_CONNECTED {
                             current.connected = true;
                         } else if err == ERROR_IO_PENDING {
-                            let handles = [shutdown_event_bg.0, accept_event];
+                            let handles = [shutdown_event_bg.raw(), accept_event];
                             let wait_rc =
                                 unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
                             if wait_rc == WAIT_OBJECT_0 {
@@ -802,7 +821,7 @@ mod platform {
             Ok(Self {
                 rx,
                 shutdown,
-                shutdown_event: SendHandle(shutdown_event),
+                shutdown_event: SendHandle::new(shutdown_event),
                 acceptor: Some(acceptor),
             })
         }
@@ -826,13 +845,13 @@ mod platform {
         fn drop(&mut self) {
             self.shutdown.store(true, Ordering::Release);
             unsafe {
-                let _ = SetEvent(self.shutdown_event.0);
+                let _ = SetEvent(self.shutdown_event.raw());
             }
             if let Some(handle) = self.acceptor.take() {
                 let _ = handle.join();
             }
             unsafe {
-                CloseHandle(self.shutdown_event.0);
+                CloseHandle(self.shutdown_event.raw());
             }
         }
     }
