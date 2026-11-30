@@ -122,7 +122,7 @@ mod platform {
         }
 
         pub(crate) fn set_read_timeout(
-            &self,
+            &mut self,
             timeout: Option<Duration>,
         ) -> Result<(), AskpassError> {
             self.0.set_read_timeout(timeout)?;
@@ -391,8 +391,9 @@ mod platform {
     use std::time::Duration;
 
     use windows_sys::Win32::Foundation::{
-        CloseHandle, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, ERROR_SUCCESS, GENERIC_READ,
-        GENERIC_WRITE, GetLastError, HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LocalFree,
+        CloseHandle, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_OPERATION_ABORTED,
+        ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE,
+        GetLastError, HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0, WAIT_TIMEOUT,
     };
     use windows_sys::Win32::Security::Authorization::{
         EXPLICIT_ACCESS_W, NO_MULTIPLE_TRUSTEE, SET_ACCESS, SetEntriesInAclW, TRUSTEE_IS_SID,
@@ -404,23 +405,76 @@ mod platform {
         SetSecurityDescriptorOwner, TOKEN_QUERY, TOKEN_USER, TokenUser,
     };
     use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileW, FILE_ALL_ACCESS, FILE_FLAG_FIRST_PIPE_INSTANCE, FlushFileBuffers,
-        OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
+        CreateFileW, FILE_ALL_ACCESS, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED,
+        FlushFileBuffers, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
     };
+    use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
     use windows_sys::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
         PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
     };
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    use windows_sys::Win32::System::Threading::{
+        CreateEventW, GetCurrentProcess, INFINITE, OpenProcessToken, ResetEvent, SetEvent,
+        WaitForMultipleObjects, WaitForSingleObject,
+    };
 
     use crate::AskpassError;
 
     const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
     const PIPE_BUF_SIZE: u32 = 65_536;
 
+    struct HandleGuard(HANDLE);
+    impl Drop for HandleGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
+                unsafe {
+                    CloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    struct PipeHandleGuard {
+        handle: HANDLE,
+        connected: bool,
+    }
+
+    impl PipeHandleGuard {
+        fn new(handle: HANDLE) -> Self {
+            Self {
+                handle,
+                connected: false,
+            }
+        }
+
+        fn into_raw(mut self) -> HANDLE {
+            let h = self.handle;
+            self.handle = std::ptr::null_mut();
+            self.connected = false;
+            h
+        }
+    }
+
+    impl Drop for PipeHandleGuard {
+        fn drop(&mut self) {
+            if !self.handle.is_null() && self.handle != INVALID_HANDLE_VALUE {
+                unsafe {
+                    if self.connected {
+                        let _ = DisconnectNamedPipe(self.handle);
+                    }
+                    CloseHandle(self.handle);
+                }
+            }
+        }
+    }
+
+    struct SendHandle(HANDLE);
+    unsafe impl Send for SendHandle {}
+
     pub(crate) struct IpcStream {
         handle: HANDLE,
         is_server: bool,
+        read_timeout: Option<Duration>,
     }
 
     unsafe impl Send for IpcStream {}
@@ -440,7 +494,7 @@ mod platform {
                         0,
                         std::ptr::null(),
                         OPEN_EXISTING,
-                        0,
+                        FILE_FLAG_OVERLAPPED,
                         std::ptr::null_mut(),
                     )
                 };
@@ -448,6 +502,7 @@ mod platform {
                     return Ok(Self {
                         handle,
                         is_server: false,
+                        read_timeout: None,
                     });
                 }
                 let err = unsafe { GetLastError() };
@@ -466,15 +521,28 @@ mod platform {
         }
 
         pub(crate) fn set_read_timeout(
-            &self,
-            _timeout: Option<Duration>,
+            &mut self,
+            timeout: Option<Duration>,
         ) -> Result<(), AskpassError> {
+            self.read_timeout = timeout;
             Ok(())
         }
     }
 
     impl Read for IpcStream {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if buf.is_empty() {
+                return Ok(0);
+            }
+            let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+            if event.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let _event_guard = HandleGuard(event);
+
+            let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
+            overlapped.hEvent = event;
+
             let to_read = buf.len().min(u32::MAX as usize) as u32;
             let mut bytes_read = 0u32;
             let ok = unsafe {
@@ -483,23 +551,79 @@ mod platform {
                     buf.as_mut_ptr(),
                     to_read,
                     &mut bytes_read,
-                    std::ptr::null_mut(),
+                    &mut overlapped,
                 )
             };
-            if ok == 0 {
-                let err = io::Error::last_os_error();
-                if err.raw_os_error() == Some(109) {
-                    // ERROR_BROKEN_PIPE => EOF
+            if ok != 0 {
+                return Ok(bytes_read as usize);
+            }
+
+            let err = unsafe { GetLastError() };
+            if err == ERROR_BROKEN_PIPE || err == ERROR_NO_DATA {
+                return Ok(0);
+            }
+            if err != ERROR_IO_PENDING {
+                return Err(io::Error::from_raw_os_error(err as i32));
+            }
+
+            let wait_ms = match self.read_timeout {
+                Some(d) => d.as_millis().min((u32::MAX - 1) as u128) as u32,
+                None => INFINITE,
+            };
+
+            let wait_rc = unsafe { WaitForSingleObject(event, wait_ms) };
+            if wait_rc == WAIT_OBJECT_0 {
+                let gor =
+                    unsafe { GetOverlappedResult(self.handle, &overlapped, &mut bytes_read, 0) };
+                if gor != 0 {
+                    return Ok(bytes_read as usize);
+                }
+                let gerr = unsafe { GetLastError() };
+                if gerr == ERROR_BROKEN_PIPE || gerr == ERROR_NO_DATA {
                     return Ok(0);
                 }
-                return Err(err);
+                return Err(io::Error::from_raw_os_error(gerr as i32));
             }
-            Ok(bytes_read as usize)
+
+            // Cancel pending overlapped I/O and wait synchronously before `overlapped` and `buf`
+            // go out of scope so the kernel cannot write into freed memory.
+            unsafe {
+                CancelIoEx(self.handle, &overlapped);
+            }
+            let mut cancelled_bytes = 0u32;
+            let gor =
+                unsafe { GetOverlappedResult(self.handle, &overlapped, &mut cancelled_bytes, 1) };
+            if gor != 0 {
+                return Ok(cancelled_bytes as usize);
+            }
+            let gerr = unsafe { GetLastError() };
+            if gerr == ERROR_BROKEN_PIPE || gerr == ERROR_NO_DATA {
+                return Ok(0);
+            }
+            if wait_rc == WAIT_TIMEOUT && gerr == ERROR_OPERATION_ABORTED {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "named pipe read timed out",
+                ));
+            }
+            Err(io::Error::from_raw_os_error(gerr as i32))
         }
     }
 
     impl Write for IpcStream {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if buf.is_empty() {
+                return Ok(0);
+            }
+            let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+            if event.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let _event_guard = HandleGuard(event);
+
+            let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
+            overlapped.hEvent = event;
+
             let to_write = buf.len().min(u32::MAX as usize) as u32;
             let mut written = 0u32;
             let ok = unsafe {
@@ -508,10 +632,20 @@ mod platform {
                     buf.as_ptr(),
                     to_write,
                     &mut written,
-                    std::ptr::null_mut(),
+                    &mut overlapped,
                 )
             };
-            if ok == 0 {
+            if ok != 0 {
+                return Ok(written as usize);
+            }
+
+            let err = unsafe { GetLastError() };
+            if err != ERROR_IO_PENDING {
+                return Err(io::Error::from_raw_os_error(err as i32));
+            }
+
+            let gor = unsafe { GetOverlappedResult(self.handle, &overlapped, &mut written, 1) };
+            if gor == 0 {
                 return Err(io::Error::last_os_error());
             }
             Ok(written as usize)
@@ -539,69 +673,136 @@ mod platform {
     }
 
     pub(crate) struct IpcListener {
-        addr: String,
         rx: Receiver<Result<IpcStream, AskpassError>>,
         shutdown: Arc<AtomicBool>,
+        shutdown_event: SendHandle,
         acceptor: Option<JoinHandle<()>>,
     }
 
     impl IpcListener {
         pub(crate) fn bind(addr: &str) -> Result<Self, AskpassError> {
-            let first_pipe = create_user_only_pipe_instance(addr, true)?;
+            let first_pipe = PipeHandleGuard::new(create_user_only_pipe_instance(addr, true)?);
+            let shutdown_event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+            if shutdown_event.is_null() {
+                return Err(io::Error::last_os_error().into());
+            }
+
             let (tx, rx) = mpsc::channel();
             let shutdown = Arc::new(AtomicBool::new(false));
             let shutdown_bg = Arc::clone(&shutdown);
+            let shutdown_event_bg = SendHandle(shutdown_event);
+            let first_pipe_bg = SendHandle(first_pipe.into_raw());
             let addr_bg = addr.to_owned();
 
             let acceptor = thread::spawn(move || {
-                let mut current = SendHandle(first_pipe);
+                let accept_event =
+                    unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+                if accept_event.is_null() {
+                    let err = io::Error::last_os_error();
+                    let _guard = PipeHandleGuard::new(first_pipe_bg.0);
+                    let _ = tx.send(Err(err.into()));
+                    return;
+                }
+                let _accept_event_guard = HandleGuard(accept_event);
+
+                let mut current = PipeHandleGuard::new(first_pipe_bg.0);
                 loop {
-                    let connected = unsafe { ConnectNamedPipe(current.0, std::ptr::null_mut()) };
-                    let ok = if connected != 0 {
-                        true
+                    if shutdown_bg.load(Ordering::Acquire) {
+                        break;
+                    }
+
+                    unsafe {
+                        let _ = ResetEvent(accept_event);
+                    }
+                    let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
+                    overlapped.hEvent = accept_event;
+
+                    let connected_rc = unsafe { ConnectNamedPipe(current.handle, &mut overlapped) };
+                    if connected_rc != 0 {
+                        current.connected = true;
                     } else {
-                        unsafe { GetLastError() == ERROR_PIPE_CONNECTED }
-                    };
+                        let err = unsafe { GetLastError() };
+                        if err == ERROR_PIPE_CONNECTED {
+                            current.connected = true;
+                        } else if err == ERROR_IO_PENDING {
+                            let handles = [shutdown_event_bg.0, accept_event];
+                            let wait_rc =
+                                unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
+                            if wait_rc == WAIT_OBJECT_0 {
+                                unsafe {
+                                    CancelIoEx(current.handle, &overlapped);
+                                }
+                                let mut dummy = 0u32;
+                                let gor = unsafe {
+                                    GetOverlappedResult(current.handle, &overlapped, &mut dummy, 1)
+                                };
+                                if gor != 0 {
+                                    current.connected = true;
+                                }
+                                break;
+                            } else if wait_rc == WAIT_OBJECT_0 + 1 {
+                                let mut dummy = 0u32;
+                                let gor = unsafe {
+                                    GetOverlappedResult(current.handle, &overlapped, &mut dummy, 0)
+                                };
+                                if gor == 0 {
+                                    let err = io::Error::last_os_error();
+                                    let _ = tx.send(Err(err.into()));
+                                    break;
+                                }
+                                current.connected = true;
+                            } else {
+                                let err = io::Error::last_os_error();
+                                unsafe {
+                                    CancelIoEx(current.handle, &overlapped);
+                                }
+                                let mut dummy = 0u32;
+                                let gor = unsafe {
+                                    GetOverlappedResult(current.handle, &overlapped, &mut dummy, 1)
+                                };
+                                if gor != 0 {
+                                    current.connected = true;
+                                }
+                                let _ = tx.send(Err(err.into()));
+                                break;
+                            }
+                        } else {
+                            let _ = tx.send(Err(io::Error::from_raw_os_error(err as i32).into()));
+                            break;
+                        }
+                    }
 
                     if shutdown_bg.load(Ordering::Acquire) {
-                        unsafe {
-                            if ok {
-                                let _ = DisconnectNamedPipe(current.0);
-                            }
-                            CloseHandle(current.0);
-                        }
                         break;
                     }
 
-                    if !ok {
-                        let err = io::Error::last_os_error();
-                        unsafe { CloseHandle(current.0) };
-                        let _ = tx.send(Err(err.into()));
-                        break;
-                    }
+                    // Create the replacement listening instance BEFORE forwarding the accepted
+                    // stream so concurrent callers never hit a transient 0-handle pipe gap.
+                    let next = match create_user_only_pipe_instance(&addr_bg, false) {
+                        Ok(h) => PipeHandleGuard::new(h),
+                        Err(e) => {
+                            let _ = tx.send(Err(e));
+                            break;
+                        }
+                    };
 
                     let stream = IpcStream {
-                        handle: current.0,
+                        handle: current.into_raw(),
                         is_server: true,
+                        read_timeout: None,
                     };
                     if tx.send(Ok(stream)).is_err() {
                         break;
                     }
 
-                    match create_user_only_pipe_instance(&addr_bg, false) {
-                        Ok(next) => current = SendHandle(next),
-                        Err(e) => {
-                            let _ = tx.send(Err(e));
-                            break;
-                        }
-                    }
+                    current = next;
                 }
             });
 
             Ok(Self {
-                addr: addr.to_owned(),
                 rx,
                 shutdown,
+                shutdown_event: SendHandle(shutdown_event),
                 acceptor: Some(acceptor),
             })
         }
@@ -624,32 +825,17 @@ mod platform {
     impl Drop for IpcListener {
         fn drop(&mut self) {
             self.shutdown.store(true, Ordering::Release);
-            let wide: Vec<u16> = OsStr::new(&self.addr)
-                .encode_wide()
-                .chain(std::iter::once(0))
-                .collect();
             unsafe {
-                let poke = CreateFileW(
-                    wide.as_ptr(),
-                    GENERIC_READ | GENERIC_WRITE,
-                    0,
-                    std::ptr::null(),
-                    OPEN_EXISTING,
-                    0,
-                    std::ptr::null_mut(),
-                );
-                if poke != INVALID_HANDLE_VALUE {
-                    CloseHandle(poke);
-                }
+                let _ = SetEvent(self.shutdown_event.0);
             }
             if let Some(handle) = self.acceptor.take() {
                 let _ = handle.join();
             }
+            unsafe {
+                CloseHandle(self.shutdown_event.0);
+            }
         }
     }
-
-    struct SendHandle(HANDLE);
-    unsafe impl Send for SendHandle {}
 
     pub(crate) fn ipc_addr_for_session(session_id: &str) -> Result<String, AskpassError> {
         Ok(format!(r"\\.\pipe\connmgr-{session_id}"))
@@ -665,14 +851,6 @@ mod platform {
                 return Err(AskpassError::PeerAuthFailed(
                     "OpenProcessToken failed when creating named pipe ACL".to_owned(),
                 ));
-            }
-            struct HandleGuard(HANDLE);
-            impl Drop for HandleGuard {
-                fn drop(&mut self) {
-                    unsafe {
-                        CloseHandle(self.0);
-                    }
-                }
             }
             let _token_guard = HandleGuard(token);
 
@@ -770,7 +948,7 @@ mod platform {
                 .encode_wide()
                 .chain(std::iter::once(0))
                 .collect();
-            let mut open_mode = PIPE_ACCESS_DUPLEX;
+            let mut open_mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
             if first_instance {
                 open_mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
             }
