@@ -1,0 +1,18 @@
+[package]
+name = "askpass-core"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "connmgr-helper"
+path = "src/bin/connmgr-helper.rs"
+
+[dependencies]
+rand = { workspace = true }
+secrecy = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+zeroize = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true }

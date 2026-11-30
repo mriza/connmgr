@@ -1,0 +1,13 @@
+[package]
+name = "ssh-keys-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+directories = { workspace = true }
+rand = { workspace = true }
+secrecy = { workspace = true }
+ssh-key = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true }

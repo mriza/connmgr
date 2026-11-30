@@ -1,0 +1,25 @@
+[package]
+name = "app-ui"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "connmgr"
+path = "src/main.rs"
+
+[dependencies]
+askpass-core = { path = "../askpass-core" }
+dark-light = { workspace = true }
+design-tokens = { path = "../design-tokens" }
+directories = { workspace = true }
+eframe = { workspace = true }
+egui = { workspace = true }
+i18n-core = { path = "../i18n-core" }
+secrecy = { workspace = true }
+serde = { workspace = true }
+ssh-config-core = { path = "../ssh-config-core" }
+ssh-keys-core = { path = "../ssh-keys-core" }
+terminal-launcher = { path = "../terminal-launcher" }
+toml = { workspace = true }
+vault-core = { path = "../vault-core" }
+zeroize = { workspace = true }

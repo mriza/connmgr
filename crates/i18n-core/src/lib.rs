@@ -1,0 +1,1 @@
+//! Localization catalog for `connmgr`.

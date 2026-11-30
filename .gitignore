@@ -2,3 +2,5 @@
 .superpowers/
 target/
 **/*.rs.bk
+docs/security-audit/*.tmp
+

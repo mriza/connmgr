@@ -1,0 +1,67 @@
+{
+  "colors": {
+    "bg_base": "#141414",
+    "bg_container": "#141414",
+    "bg_elevated": "#1f1f1f",
+    "bg_layout": "#000000",
+    "bg_spotlight": "#424242",
+    "text_primary": "#ffffffd9",
+    "text_secondary": "#ffffffa6",
+    "text_tertiary": "#ffffff73",
+    "text_disabled": "#ffffff40",
+    "border_base": "#424242",
+    "border_secondary": "#303030",
+    "primary": "#1668dc",
+    "primary_hover": "#3c89e8",
+    "primary_active": "#1554ad",
+    "primary_bg": "#111a2c",
+    "success": "#49aa19",
+    "success_bg": "#162312",
+    "warning": "#d89614",
+    "warning_bg": "#2b2111",
+    "error": "#dc4446",
+    "error_bg": "#2a1215",
+    "info": "#1668dc",
+    "info_bg": "#111a2c"
+  },
+  "typography": {
+    "font_family_sans": "Noto Sans",
+    "font_family_mono": "Noto Sans Mono",
+    "size_xs": 12.0,
+    "size_sm": 13.0,
+    "size_base": 14.0,
+    "size_lg": 16.0,
+    "size_xl": 20.0,
+    "size_h1": 38.0,
+    "line_height": 1.57
+  },
+  "spacing": {
+    "xxs": 4.0,
+    "xs": 8.0,
+    "sm": 12.0,
+    "md": 16.0,
+    "lg": 20.0,
+    "xl": 24.0,
+    "xxl": 32.0
+  },
+  "radii": {
+    "xs": 2.0,
+    "sm": 4.0,
+    "md": 6.0,
+    "lg": 8.0
+  },
+  "sizing": {
+    "control_sm": 24.0,
+    "control_md": 32.0,
+    "control_lg": 40.0,
+    "sidebar_width": 260.0,
+    "topbar_height": 52.0,
+    "modal_width_sm": 420.0,
+    "modal_width_md": 560.0
+  },
+  "shadows": {
+    "card_stroke_width": 1.0,
+    "focus_ring_width": 2.0,
+    "elevation_alpha": 45
+  }
+}

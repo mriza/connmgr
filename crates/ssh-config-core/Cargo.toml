@@ -1,0 +1,8 @@
+[package]
+name = "ssh-config-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+directories = { workspace = true }
+sha2 = { workspace = true }
