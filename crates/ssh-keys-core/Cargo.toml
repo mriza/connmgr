@@ -7,7 +7,7 @@ edition.workspace = true
 directories = { workspace = true }
 rand = { workspace = true }
 secrecy = { workspace = true }
-ssh-key = { workspace = true }
+ssh-key = { workspace = true, features = ["p256", "p384"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true }
