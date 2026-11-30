@@ -428,16 +428,26 @@ impl HostBlockData {
             .collect()
     }
 
+    fn non_include_directive_insert_pos(&self) -> usize {
+        let limit = self
+            .lines
+            .iter()
+            .position(
+                |l| matches!(l, BlockLine::Directive(d) if d.keyword.eq_ignore_ascii_case("include")),
+            )
+            .unwrap_or(self.lines.len());
+        self.lines[..limit]
+            .iter()
+            .rposition(|l| matches!(l, BlockLine::Directive(_)))
+            .map(|p| p + 1)
+            .unwrap_or(limit)
+    }
+
     fn insert_directive_after_last(&mut self, directive: DirectiveLine, eol: &str) {
         if self.lines.is_empty() && self.header.line_ending.is_empty() {
             self.header.line_ending = eol.to_owned();
         }
-        let insert_pos = self
-            .lines
-            .iter()
-            .rposition(|l| matches!(l, BlockLine::Directive(_)))
-            .map(|p| p + 1)
-            .unwrap_or(self.lines.len());
+        let insert_pos = self.non_include_directive_insert_pos();
 
         if insert_pos > 0 {
             self.lines[insert_pos - 1].ensure_line_ending(eol);
@@ -606,13 +616,10 @@ impl HostBlockData {
             }
         }
         if values.len() > matches.len() {
-            let base_pos = matches.last().map(|last| last + 1).unwrap_or_else(|| {
-                self.lines
-                    .iter()
-                    .rposition(|l| matches!(l, BlockLine::Directive(_)))
-                    .map(|p| p + 1)
-                    .unwrap_or(self.lines.len())
-            });
+            let base_pos = matches
+                .last()
+                .map(|last| last + 1)
+                .unwrap_or_else(|| self.non_include_directive_insert_pos());
             for (offset, val) in values[matches.len()..].iter().enumerate() {
                 self.insert_directive_at(
                     base_pos + offset,
@@ -804,6 +811,13 @@ impl SshConfigDoc {
                 {
                     flush_active_block(active.take(), &mut nodes);
                     active = Some(ActiveBlock::Match(vec![BlockLine::Directive(directive)]));
+                }
+                BlockLine::Directive(directive)
+                    if directive.keyword.eq_ignore_ascii_case("include")
+                        && directive.indent.is_empty() =>
+                {
+                    flush_active_block(active.take(), &mut nodes);
+                    nodes.push(DocNode::IncludeDirective(directive));
                 }
                 line => match &mut active {
                     Some(ActiveBlock::Host(block)) => block.lines.push(line),
@@ -1211,23 +1225,5 @@ fn parse_ssh_bool(raw: &str) -> Option<bool> {
 }
 
 fn is_custom_directive_keyword(keyword: &str) -> bool {
-    !matches!(
-        keyword.to_ascii_lowercase().as_str(),
-        "hostname"
-            | "user"
-            | "port"
-            | "identityfile"
-            | "identitiesonly"
-            | "proxyjump"
-            | "proxycommand"
-            | "forwardagent"
-            | "serveraliveinterval"
-            | "serveralivecountmax"
-            | "connecttimeout"
-            | "compression"
-            | "localforward"
-            | "remoteforward"
-            | "dynamicforward"
-            | "include"
-    )
+    !crate::validate::is_reserved_custom_directive_key(keyword)
 }

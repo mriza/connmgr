@@ -184,10 +184,10 @@ fn validate_rejects_dash_alias_control_chars_and_bad_port() {
     };
     let errs = doc
         .upsert_host(None, &port_65536_custom)
-        .expect_err("Port 65536 in custom directives must be rejected");
+        .expect_err("Port in custom directives must be rejected");
     assert!(
         errs.iter()
-            .any(|e| matches!(e, ValidationError::InvalidPort(_)))
+            .any(|e| matches!(e, ValidationError::ReservedDirectiveKey(k) if k == "Port"))
     );
 
     // Forwarding syntax validation
@@ -459,4 +459,122 @@ fn store_default_path_and_external_delete_conflict() {
     assert!(config_path.exists());
 
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn include_after_host_block_survives_delete_and_stays_after_new_directives() {
+    // Unindented Include immediately after a Host block (with and without blank line)
+    let raw = concat!(
+        "Host prod\n",
+        "  HostName 10.0.0.1\n",
+        "\n",
+        "Include conf.d/*.conf\n",
+        "Host staging\n",
+        "  HostName 10.0.0.2\n",
+        "Include trailing.conf\n",
+    );
+
+    let mut doc = SshConfigDoc::parse(raw);
+    assert_eq!(doc.serialize(), raw);
+    assert_eq!(doc.hosts().len(), 2);
+
+    // Adding a directive to `prod` places it before `Include conf.d/*.conf`
+    let mut prod_draft = doc.hosts()[0].draft.clone();
+    prod_draft.port = Some(2222);
+    doc.upsert_host(Some(0), &prod_draft)
+        .expect("edit prod host");
+    let updated = doc.serialize();
+    let expected_after_edit = concat!(
+        "Host prod\n",
+        "  HostName 10.0.0.1\n",
+        "  Port 2222\n",
+        "\n",
+        "Include conf.d/*.conf\n",
+        "Host staging\n",
+        "  HostName 10.0.0.2\n",
+        "Include trailing.conf\n",
+    );
+    assert_eq!(updated, expected_after_edit);
+
+    // Deleting both Host blocks must leave both Include lines intact
+    doc.delete_host(0).expect("delete prod");
+    doc.delete_host(0).expect("delete staging");
+    let after_deletes = doc.serialize();
+    assert!(after_deletes.contains("Include conf.d/*.conf\n"));
+    assert!(after_deletes.contains("Include trailing.conf\n"));
+    assert!(!after_deletes.contains("Host prod"));
+    assert!(!after_deletes.contains("Host staging"));
+
+    // Indented Include inside a Host block stays after newly inserted directives
+    let scoped_raw = concat!(
+        "Host app\n",
+        "  HostName 10.0.0.5\n",
+        "  Include app.d/*.conf\n",
+    );
+    let mut scoped_doc = SshConfigDoc::parse(scoped_raw);
+    let mut app_draft = scoped_doc.hosts()[0].draft.clone();
+    app_draft.user = Some("deploy".to_owned());
+    app_draft.identity_files.push("~/.ssh/id_app".to_owned());
+    scoped_doc
+        .upsert_host(Some(0), &app_draft)
+        .expect("edit app host");
+    let scoped_out = scoped_doc.serialize();
+    let expected_scoped = concat!(
+        "Host app\n",
+        "  HostName 10.0.0.5\n",
+        "  User deploy\n",
+        "  IdentityFile ~/.ssh/id_app\n",
+        "  Include app.d/*.conf\n",
+    );
+    assert_eq!(scoped_out, expected_scoped);
+}
+
+#[test]
+fn validate_rejects_reserved_and_typed_keys_in_custom_directives() {
+    let mut doc = SshConfigDoc::parse("");
+    let reserved_keys = [
+        "Host",
+        "host",
+        "Match",
+        "Include",
+        "HostName",
+        "User",
+        "Port",
+        "IdentityFile",
+        "IdentitiesOnly",
+        "ProxyJump",
+        "ProxyCommand",
+        "ForwardAgent",
+        "ServerAliveInterval",
+        "ServerAliveCountMax",
+        "ConnectTimeout",
+        "Compression",
+        "LocalForward",
+        "RemoteForward",
+        "DynamicForward",
+    ];
+
+    for key in reserved_keys {
+        let draft = HostDraft {
+            patterns: vec!["web-1".to_owned()],
+            custom_directives: vec![(key.to_owned(), "value".to_owned())],
+            ..Default::default()
+        };
+        let errs = doc
+            .upsert_host(None, &draft)
+            .expect_err(&format!("expected rejection for reserved key '{key}'"));
+        assert!(
+            errs.iter()
+                .any(|e| matches!(e, ValidationError::ReservedDirectiveKey(k) if k == key)),
+            "expected ReservedDirectiveKey('{key}'), got {errs:?}"
+        );
+    }
+
+    // Specifically verify Host option injection via custom_directives is rejected
+    let injection_draft = HostDraft {
+        patterns: vec!["web-1".to_owned()],
+        custom_directives: vec![("Host".to_owned(), "-oProxyCommand=id".to_owned())],
+        ..Default::default()
+    };
+    assert!(doc.upsert_host(None, &injection_draft).is_err());
 }

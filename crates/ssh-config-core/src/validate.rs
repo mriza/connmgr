@@ -19,6 +19,8 @@ pub enum ValidationError {
     InvalidForwardRule(&'static str),
     /// A custom directive has an empty key.
     EmptyDirectiveKey,
+    /// A directive key belongs to a structural (`Host`, `Match`, `Include`) or typed `HostDraft` field.
+    ReservedDirectiveKey(String),
 }
 
 impl fmt::Display for ValidationError {
@@ -36,6 +38,12 @@ impl fmt::Display for ValidationError {
                 write!(f, "invalid forwarding rule for '{field}'")
             }
             Self::EmptyDirectiveKey => write!(f, "custom directive key cannot be empty"),
+            Self::ReservedDirectiveKey(key) => {
+                write!(
+                    f,
+                    "directive '{key}' must be edited via its dedicated field and cannot appear in custom directives"
+                )
+            }
         }
     }
 }
@@ -116,29 +124,9 @@ pub fn validate_host_draft(draft: &HostDraft) -> Result<(), Vec<ValidationError>
             errors.push(ValidationError::ControlCharInField("CustomDirectiveValue"));
             continue;
         }
-
-        if key.eq_ignore_ascii_case("port") {
-            if let Err(err) = parse_and_validate_port(value) {
-                errors.push(err);
-            }
-        } else if key.eq_ignore_ascii_case("serveraliveinterval") {
-            if let Err(err) = parse_and_validate_u32("ServerAliveInterval", value) {
-                errors.push(err);
-            }
-        } else if key.eq_ignore_ascii_case("serveralivecountmax") {
-            if let Err(err) = parse_and_validate_u32("ServerAliveCountMax", value) {
-                errors.push(err);
-            }
-        } else if key.eq_ignore_ascii_case("connecttimeout") {
-            if let Err(err) = parse_and_validate_u32("ConnectTimeout", value) {
-                errors.push(err);
-            }
-        } else if key.eq_ignore_ascii_case("localforward") {
-            validate_forward_rule("LocalForward", value, false, &mut errors);
-        } else if key.eq_ignore_ascii_case("remoteforward") {
-            validate_forward_rule("RemoteForward", value, false, &mut errors);
-        } else if key.eq_ignore_ascii_case("dynamicforward") {
-            validate_forward_rule("DynamicForward", value, true, &mut errors);
+        if is_reserved_custom_directive_key(key) {
+            errors.push(ValidationError::ReservedDirectiveKey(key.clone()));
+            continue;
         }
     }
 
@@ -151,6 +139,30 @@ pub fn validate_host_draft(draft: &HostDraft) -> Result<(), Vec<ValidationError>
 
 fn has_control_char(s: &str) -> bool {
     s.chars().any(char::is_control)
+}
+
+pub(crate) fn is_reserved_custom_directive_key(keyword: &str) -> bool {
+    matches!(
+        keyword.to_ascii_lowercase().as_str(),
+        "host"
+            | "match"
+            | "include"
+            | "hostname"
+            | "user"
+            | "port"
+            | "identityfile"
+            | "identitiesonly"
+            | "proxyjump"
+            | "proxycommand"
+            | "forwardagent"
+            | "serveraliveinterval"
+            | "serveralivecountmax"
+            | "connecttimeout"
+            | "compression"
+            | "localforward"
+            | "remoteforward"
+            | "dynamicforward"
+    )
 }
 
 fn check_optional_control(
