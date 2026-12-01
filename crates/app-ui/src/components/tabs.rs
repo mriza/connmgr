@@ -38,8 +38,6 @@ pub fn ant_tabs<T: PartialEq + Clone>(
     items: &[AntTabItem<'_, T>],
 ) -> bool {
     let mut changed = false;
-    let total_width = ui.available_width();
-    let baseline_start = ui.cursor().left();
 
     let bar_response = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing = theme.item_spacing_md();
@@ -126,13 +124,66 @@ pub fn ant_tabs<T: PartialEq + Clone>(
         }
     });
 
-    let baseline_y = bar_response.response.rect.bottom() + theme.space_xxs();
-    ui.painter().hline(
-        baseline_start..=(baseline_start + total_width),
-        baseline_y,
-        theme.stroke_secondary(),
-    );
+    let tabs_rect = bar_response.response.rect;
+    let baseline_y = tabs_rect.bottom() + theme.space_xxs();
+    ui.painter()
+        .hline(tabs_rect.x_range(), baseline_y, theme.stroke_secondary());
     ui.add_space(theme.space_sm());
 
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::ThemeMode;
+    use egui::{Pos2, Shape, Vec2};
+
+    #[test]
+    fn ant_tabs_baseline_is_scoped_to_tabs_width() {
+        let ctx = egui::Context::default();
+        AntTheme::install_fonts(&ctx);
+        let theme = AntTheme::apply(&ctx, ThemeMode::Light);
+        let mut active = 0usize;
+
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                Pos2::ZERO,
+                Vec2::new(1000.0, 200.0),
+            )),
+            ..Default::default()
+        };
+
+        let mut out = ctx.run_ui(raw, |ui| {
+            ant_tabs(
+                ui,
+                &theme,
+                &mut active,
+                &[
+                    AntTabItem::new(0, "Connections").badge(2),
+                    AntTabItem::new(1, "SSH Keys").badge(1),
+                ],
+            );
+        });
+        out.textures_delta.clear();
+
+        let hline_max_x = out
+            .shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                Shape::LineSegment { points, .. }
+                    if (points[0].y - points[1].y).abs() < f32::EPSILON =>
+                {
+                    Some(points[0].x.max(points[1].x))
+                }
+                _ => None,
+            })
+            .fold(0.0f32, f32::max);
+
+        assert!(hline_max_x > 0.0, "expected tab baseline segment");
+        assert!(
+            hline_max_x < 450.0,
+            "tab baseline must stay scoped to tabs width, got max_x={hline_max_x}"
+        );
+    }
 }

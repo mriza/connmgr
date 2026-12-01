@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use egui::{Id, ScrollArea};
 use i18n_core::LocaleCode;
-use terminal_launcher::{TerminalConfig, TerminalLauncher, TerminalPreset};
+use terminal_launcher::{TerminalConfig, TerminalPreset};
 use zeroize::Zeroize;
 
 use crate::components::{
@@ -35,6 +35,7 @@ pub fn render(ctx: &egui::Context, theme: &AntTheme, state: &mut AppState) {
     let ok_label = state.t("common.ok");
 
     let mut apply_custom_term = false;
+    let mut rescan_terminals = false;
     let mut apply_ssh_path = false;
     let mut reset_ssh_path = false;
     let mut submit_change_pw = false;
@@ -114,9 +115,34 @@ pub fn render(ctx: &egui::Context, theme: &AntTheme, state: &mut AppState) {
             ui.label(theme.rich_title(state.t("settings.terminal.heading")));
             ui.add_space(theme.space_xs());
 
-            let detected = TerminalLauncher::detect_available();
-            let auto_label = state.t("settings.terminal.preset_auto");
+            let detected_items: Vec<(TerminalPreset, &'static str, String)> = state
+                .settings_modal
+                .detected_terminals
+                .iter()
+                .map(|d| {
+                    (
+                        d.preset,
+                        d.display_name,
+                        d.executable_path.display().to_string(),
+                    )
+                })
+                .collect();
+            let auto_label = if let Some((_, first_name, _)) = detected_items.first() {
+                state.t_args(
+                    "settings.terminal.preset_auto_detected",
+                    &[("name", first_name)],
+                )
+            } else {
+                state.t("settings.terminal.preset_auto_none")
+            };
             let custom_label = state.t("settings.terminal.preset_custom");
+            let missing_saved = state.missing_saved_terminal_preset();
+            let missing_option_label = missing_saved.map(|saved| {
+                state.t_args(
+                    "settings.terminal.missing_preset_option",
+                    &[("name", saved.display_name())],
+                )
+            });
 
             let mut term_choice = match &state.settings.terminal {
                 TerminalConfig::Auto => TerminalOption::Auto,
@@ -126,8 +152,11 @@ pub fn render(ctx: &egui::Context, theme: &AntTheme, state: &mut AppState) {
 
             let mut term_options: Vec<(TerminalOption, &str)> =
                 vec![(TerminalOption::Auto, auto_label.as_str())];
-            for preset in platform_presets(&detected) {
-                term_options.push((TerminalOption::Preset(preset), preset.display_name()));
+            for (preset, name, _) in &detected_items {
+                term_options.push((TerminalOption::Preset(*preset), *name));
+            }
+            if let (Some(saved), Some(label)) = (missing_saved, missing_option_label.as_deref()) {
+                term_options.push((TerminalOption::Preset(saved), label));
             }
             term_options.push((TerminalOption::Custom, custom_label.as_str()));
 
@@ -153,15 +182,53 @@ pub fn render(ctx: &egui::Context, theme: &AntTheme, state: &mut AppState) {
                 }
             });
 
-            if matches!(state.settings.terminal, TerminalConfig::Auto)
-                && let Some(first) = detected.first()
-            {
-                ui.label(theme.rich_secondary(state.t_args(
-                    "settings.terminal.detected_label",
-                    &[("name", first.display_name())],
-                )));
+            if let Some(saved) = missing_saved {
+                let warn_msg = state.t_args(
+                    "settings.terminal.missing_preset_warning",
+                    &[("name", saved.display_name())],
+                );
+                ant_alert(
+                    ui,
+                    theme,
+                    AntAlertOptions::new(AntAlertSeverity::Warning, &warn_msg),
+                );
                 ui.add_space(theme.space_xs());
             }
+
+            let active_path = match &state.settings.terminal {
+                TerminalConfig::Auto => detected_items.first().map(|(_, _, path)| path.clone()),
+                TerminalConfig::Preset(p) => detected_items
+                    .iter()
+                    .find(|(preset, _, _)| preset == p)
+                    .map(|(_, _, path)| path.clone()),
+                TerminalConfig::Custom { executable, .. } => {
+                    (!executable.as_os_str().is_empty()).then(|| executable.display().to_string())
+                }
+            };
+            let detected_count_label = state.t_args(
+                "settings.terminal.status_detected_count",
+                &[("count", &detected_items.len().to_string())],
+            );
+            let rescan_label = state.t("settings.terminal.rescan");
+            ui.horizontal_wrapped(|ui| {
+                ui.label(theme.rich_secondary(&detected_count_label));
+                if let Some(path) = active_path.as_deref() {
+                    let path_label =
+                        state.t_args("settings.terminal.status_path", &[("path", path)]);
+                    ui.label(theme.rich_mono_sm(path_label));
+                }
+                if ant_button(
+                    ui,
+                    theme,
+                    &rescan_label,
+                    AntButtonOptions::default().size(AntControlSize::Small),
+                )
+                .clicked()
+                {
+                    rescan_terminals = true;
+                }
+            });
+            ui.add_space(theme.space_xs());
 
             if matches!(term_choice, TerminalOption::Custom)
                 || matches!(state.settings.terminal, TerminalConfig::Custom { .. })
@@ -456,6 +523,9 @@ pub fn render(ctx: &egui::Context, theme: &AntTheme, state: &mut AppState) {
     if apply_custom_term {
         state.apply_custom_terminal();
     }
+    if rescan_terminals {
+        state.refresh_detected_terminals();
+    }
     if disable_keyring {
         state.disable_os_keyring();
     }
@@ -517,44 +587,4 @@ pub fn render(ctx: &egui::Context, theme: &AntTheme, state: &mut AppState) {
         state.settings_modal.keyring_confirm_password.zeroize();
         state.settings_modal.open = false;
     }
-}
-
-fn platform_presets(detected: &[TerminalPreset]) -> Vec<TerminalPreset> {
-    let mut all = detected.to_vec();
-    #[cfg(target_os = "macos")]
-    let defaults = [
-        TerminalPreset::MacOsTerminalApp,
-        TerminalPreset::MacOsITerm2,
-        TerminalPreset::Ghostty,
-        TerminalPreset::WezTerm,
-        TerminalPreset::Alacritty,
-        TerminalPreset::Kitty,
-        TerminalPreset::MacOsWarp,
-    ];
-    #[cfg(target_os = "windows")]
-    let defaults = [
-        TerminalPreset::WindowsTerminal,
-        TerminalPreset::PowerShellCore,
-        TerminalPreset::WindowsPowerShell,
-        TerminalPreset::Cmd,
-    ];
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let defaults = [
-        TerminalPreset::Ghostty,
-        TerminalPreset::Kitty,
-        TerminalPreset::Alacritty,
-        TerminalPreset::WezTerm,
-        TerminalPreset::GnomeTerminal,
-        TerminalPreset::Konsole,
-        TerminalPreset::Xfce4Terminal,
-        TerminalPreset::Foot,
-        TerminalPreset::Xterm,
-    ];
-
-    for p in defaults {
-        if !all.contains(&p) {
-            all.push(p);
-        }
-    }
-    all
 }

@@ -41,7 +41,7 @@ The audit identified **8 confirmed** local findings (**7 Medium**, **1 Low**) an
 
 ## 4. Needs Validation (Platform-Blocked Items — No Severity Assigned)
 
-All three items below reside in `#[cfg(windows)]` code blocks. Defensive source patches have been applied, and they are tracked here without severity because no Windows toolchain or OS runtime is available on the Linux audit host to compile or execute them. See [NEEDS-VALIDATION.md](file:///home/mriza/Projects/Connection Manager/.worktrees/connmgr-v1/docs/security-audit/NEEDS-VALIDATION.md) for full details.
+All three items below reside in `#[cfg(windows)]` code blocks. Defensive source patches have been applied, and they are tracked here without severity because no Windows toolchain or OS runtime is available on the Linux audit host to compile or execute them. See [NEEDS-VALIDATION.md](NEEDS-VALIDATION.md) for full details.
 
 | ID | Title | Repository Trace | Blocker | Bounded Local / CI Validation Step | Safe Owner-Observed Check |
 |---|---|---|---|---|---|

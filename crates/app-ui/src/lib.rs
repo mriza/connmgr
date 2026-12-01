@@ -158,4 +158,88 @@ mod tests {
 
         let _ = fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn narrow_860px_viewport_renders_header_and_detail_actions_without_clipping() {
+        let (root, paths) = temp_ui_paths("narrow-860");
+        let t0 = Instant::now();
+        let mut state = AppState::new(paths);
+        state
+            .setup_vault("master-pass-123", "master-pass-123", false, t0)
+            .expect("setup");
+
+        state.start_new_profile();
+        if let Some(ed) = &mut state.editor {
+            ed.patterns_text = "prod-bastion-very-long-alias".to_owned();
+            ed.hostname = "10.0.1.10".to_owned();
+        }
+        state.save_editor_profile(false).expect("save profile");
+
+        let ctx = egui::Context::default();
+        AntTheme::install_fonts(&ctx);
+        let theme = AntTheme::apply(&ctx, ThemeMode::Light);
+
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::Vec2::new(860.0, 560.0),
+            )),
+            ..Default::default()
+        };
+
+        let mut out = ctx.run_ui(raw, |ui| {
+            views::render_app(ui, &theme, &mut state);
+        });
+        out.textures_delta.clear();
+
+        for target_text in ["Settings", "Lock Vault", "Delete", "Connect"] {
+            let text_shape = out.shapes.iter().find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == target_text => {
+                    Some((t.pos.x, t.pos.x + t.galley.size().x))
+                }
+                _ => None,
+            });
+            let (left, right) = text_shape.unwrap_or_else(|| {
+                panic!("expected `{target_text}` label in 860px frame");
+            });
+            assert!(
+                left >= 0.0 && right <= 860.0,
+                "`{target_text}` clipped outside 860px viewport: [{left}, {right}]"
+            );
+        }
+
+        // Also render Settings modal with a missing saved terminal preset warning.
+        state.open_settings_modal();
+        state.settings_modal.detected_terminals.clear();
+        state.set_terminal_config(terminal_launcher::TerminalConfig::Preset(
+            terminal_launcher::TerminalPreset::Ptyxis,
+        ));
+        let raw_modal = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::Vec2::new(1180.0, 760.0),
+            )),
+            ..Default::default()
+        };
+        let mut out_modal = ctx.run_ui(raw_modal.clone(), |ui| {
+            views::render_app(ui, &theme, &mut state);
+        });
+        out_modal.textures_delta.clear();
+        out_modal = ctx.run_ui(raw_modal, |ui| {
+            views::render_app(ui, &theme, &mut state);
+        });
+        out_modal.textures_delta.clear();
+        let has_missing_warn = out_modal.shapes.iter().any(|cs| {
+            matches!(
+                &cs.shape,
+                egui::Shape::Text(t) if t.galley.text().contains("Ptyxis")
+            )
+        });
+        assert!(
+            has_missing_warn,
+            "Settings modal should render missing saved preset warning"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

@@ -96,10 +96,12 @@ fn render_sidebar(ui: &mut egui::Ui, theme: &AntTheme, state: &mut AppState) {
                                         ant_tag(ui, theme, "*", AntSemanticColor::Warning, false);
                                     }
                                     if has_pw {
+                                        let vault_badge =
+                                            state.t("connections.sidebar.vault_badge");
                                         ant_tag(
                                             ui,
                                             theme,
-                                            "Vault",
+                                            &vault_badge,
                                             AntSemanticColor::Success,
                                             false,
                                         );
@@ -163,7 +165,7 @@ fn render_detail(ui: &mut egui::Ui, theme: &AntTheme, state: &mut AppState) {
                 alias.clone()
             };
 
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(theme.rich_heading(&heading_text));
                 if is_wildcard {
                     ant_tag(
@@ -183,84 +185,84 @@ fn render_detail(ui: &mut egui::Ui, theme: &AntTheme, state: &mut AppState) {
                         false,
                     );
                 }
+            });
+            ui.add_space(theme.space_xs());
+            ui.horizontal_wrapped(|ui| {
+                if ant_button(
+                    ui,
+                    theme,
+                    &state.t("connections.actions.connect"),
+                    AntButtonOptions::primary().disabled(!is_existing || is_wildcard),
+                )
+                .clicked()
+                {
+                    state.request_connect_selected();
+                }
 
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if is_existing
-                        && ant_button(
-                            ui,
-                            theme,
-                            &state.t("connections.actions.delete"),
-                            AntButtonOptions::danger(),
-                        )
-                        .clicked()
-                    {
-                        state.confirm_delete_profile = true;
-                    }
+                if ant_button(
+                    ui,
+                    theme,
+                    &state.t("connections.actions.save"),
+                    AntButtonOptions::primary(),
+                )
+                .clicked()
+                {
+                    let _ = state.save_editor_profile(false);
+                }
 
-                    if is_existing
-                        && ant_button(
-                            ui,
-                            theme,
-                            &state.t("connections.actions.duplicate"),
-                            AntButtonOptions::default(),
-                        )
-                        .clicked()
-                    {
-                        state.request_duplicate_selected();
-                    }
+                if ant_button(
+                    ui,
+                    theme,
+                    &state.t("connections.actions.discard"),
+                    AntButtonOptions::default().disabled(!is_dirty),
+                )
+                .clicked()
+                {
+                    state.discard_editor_changes();
+                }
 
-                    if !alias.is_empty()
-                        && !is_wildcard
-                        && ant_button(
-                            ui,
-                            theme,
-                            &state.t("connections.actions.copy_ssh_command"),
-                            AntButtonOptions::default(),
-                        )
-                        .clicked()
-                    {
-                        let cmd = format!("ssh {alias}");
-                        ctx.copy_text(cmd);
-                        state.banner = Some(StatusBanner {
-                            severity: StatusSeverity::Success,
-                            title: state.t("connections.actions.ssh_command_copied"),
-                            body: None,
-                        });
-                    }
-
-                    if ant_button(
+                if !alias.is_empty()
+                    && !is_wildcard
+                    && ant_button(
                         ui,
                         theme,
-                        &state.t("connections.actions.discard"),
-                        AntButtonOptions::default().disabled(!is_dirty),
+                        &state.t("connections.actions.copy_ssh_command"),
+                        AntButtonOptions::default(),
                     )
                     .clicked()
-                    {
-                        state.discard_editor_changes();
-                    }
+                {
+                    let cmd = format!("ssh {alias}");
+                    ctx.copy_text(cmd);
+                    state.banner = Some(StatusBanner {
+                        severity: StatusSeverity::Success,
+                        title: state.t("connections.actions.ssh_command_copied"),
+                        body: None,
+                    });
+                }
 
-                    if ant_button(
+                if is_existing
+                    && ant_button(
                         ui,
                         theme,
-                        &state.t("connections.actions.save"),
-                        AntButtonOptions::primary(),
+                        &state.t("connections.actions.duplicate"),
+                        AntButtonOptions::default(),
                     )
                     .clicked()
-                    {
-                        let _ = state.save_editor_profile(false);
-                    }
+                {
+                    state.request_duplicate_selected();
+                }
 
-                    if ant_button(
+                if is_existing
+                    && ant_button(
                         ui,
                         theme,
-                        &state.t("connections.actions.connect"),
-                        AntButtonOptions::primary().disabled(!is_existing || is_wildcard),
+                        &state.t("connections.actions.delete"),
+                        AntButtonOptions::danger(),
                     )
                     .clicked()
-                    {
-                        state.request_connect_selected();
-                    }
-                });
+                {
+                    state.confirm_delete_profile = true;
+                }
             });
 
             if is_wildcard {
@@ -343,12 +345,14 @@ fn render_basic_tab(ui: &mut egui::Ui, theme: &AntTheme, state: &mut AppState) {
     let hide_label = state.t("connections.form.hide");
     let clear_label = state.t("connections.form.clear_password");
 
+    let default_ssh_dir = ssh_keys_core::SshKeyManager::default_ssh_dir().ok();
     let discovered_choices: Vec<(String, String)> = state
         .discovered_keys
         .iter()
         .map(|k| {
             let display = format!("{} ({} {})", k.name, k.algorithm, k.bits);
-            let value = format!("~/.ssh/{}", k.name);
+            let value =
+                format_identity_file_choice(&k.private_path, &k.name, default_ssh_dir.as_deref());
             (value, display)
         })
         .collect();
@@ -563,6 +567,7 @@ fn render_network_tab(ui: &mut egui::Ui, theme: &AntTheme, state: &mut AppState)
     let sacm_label = state.t("connections.form.server_alive_count_max");
     let ct_label = state.t("connections.form.connect_timeout");
     let strict_label = state.t("connections.form.strict_host_key_checking");
+    let strict_ph = state.t("connections.form.strict_host_key_checking_placeholder");
     let unset_label = state.t("connections.form.option_unset");
     let yes_label = state.t("common.yes");
     let no_label = state.t("common.no");
@@ -676,7 +681,7 @@ fn render_network_tab(ui: &mut egui::Ui, theme: &AntTheme, state: &mut AppState)
             theme,
             &mut form.strict_host_key_checking,
             AntInputOptions::default()
-                .placeholder("ask / accept-new / yes / no")
+                .placeholder(&strict_ph)
                 .monospace(true)
                 .desired_width(ui.available_width()),
         );
@@ -1042,4 +1047,51 @@ fn format_host_subtitle(user: Option<&str>, hostname: Option<&str>, port: Option
         out.push_str(&p.to_string());
     }
     out
+}
+
+fn format_identity_file_choice(
+    private_path: &std::path::Path,
+    key_name: &str,
+    default_ssh_dir: Option<&std::path::Path>,
+) -> String {
+    if default_ssh_dir.is_some_and(|dir| private_path.parent() == Some(dir)) {
+        format!("~/.ssh/{key_name}")
+    } else {
+        private_path.display().to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_identity_file_choice;
+    use std::path::Path;
+
+    #[test]
+    fn identity_file_choice_formats_default_ssh_dir_with_tilde_and_external_with_full_path() {
+        let default_dir = Path::new("/home/alice/.ssh");
+        assert_eq!(
+            format_identity_file_choice(
+                Path::new("/home/alice/.ssh/id_ed25519"),
+                "id_ed25519",
+                Some(default_dir),
+            ),
+            "~/.ssh/id_ed25519"
+        );
+        assert_eq!(
+            format_identity_file_choice(
+                Path::new("/tmp/custom-keys/id_rsa"),
+                "id_rsa",
+                Some(default_dir),
+            ),
+            "/tmp/custom-keys/id_rsa"
+        );
+        assert_eq!(
+            format_identity_file_choice(
+                Path::new("/home/alice/.ssh/id_ed25519"),
+                "id_ed25519",
+                None,
+            ),
+            "/home/alice/.ssh/id_ed25519"
+        );
+    }
 }

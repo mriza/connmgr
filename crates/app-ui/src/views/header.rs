@@ -21,7 +21,7 @@ pub fn render(ui: &mut egui::Ui, theme: &AntTheme, state: &mut AppState) {
         .frame(theme.topbar_frame())
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing = theme.item_spacing_md();
+                ui.spacing_mut().item_spacing = theme.item_spacing_sm();
                 ui.label(theme.rich_title(state.t("app.name")));
                 ant_badge(
                     ui,
@@ -31,7 +31,7 @@ pub fn render(ui: &mut egui::Ui, theme: &AntTheme, state: &mut AppState) {
                     Some(&state.t("app.unlocked_badge")),
                 );
 
-                ui.add_space(theme.space_sm());
+                ui.add_space(theme.space_xs());
 
                 ant_tabs(
                     ui,
@@ -67,13 +67,15 @@ pub fn render(ui: &mut egui::Ui, theme: &AntTheme, state: &mut AppState) {
                     }
 
                     let search_placeholder = state.t("nav.search_placeholder");
+                    let search_width = (ui.available_width() - theme.space_xs())
+                        .clamp(theme.control_lg() * 3.0, theme.select_min_width());
                     let search_resp = ant_input(
                         ui,
                         theme,
                         &mut state.search_query,
                         AntInputOptions::default()
                             .placeholder(&search_placeholder)
-                            .desired_width(theme.select_min_width()),
+                            .desired_width(search_width),
                     );
                     if state.focus_search_requested {
                         search_resp.request_focus();

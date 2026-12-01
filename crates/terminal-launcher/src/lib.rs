@@ -17,9 +17,13 @@ pub enum TerminalPreset {
     Alacritty,
     WezTerm,
     GnomeTerminal,
+    GnomeConsole,
+    Ptyxis,
     Konsole,
     Xfce4Terminal,
     Foot,
+    Tilix,
+    Terminator,
     Xterm,
     MacOsTerminalApp,
     MacOsITerm2,
@@ -39,9 +43,13 @@ impl TerminalPreset {
             Self::Alacritty => "Alacritty",
             Self::WezTerm => "WezTerm",
             Self::GnomeTerminal => "GNOME Terminal",
+            Self::GnomeConsole => "GNOME Console (kgx)",
+            Self::Ptyxis => "Ptyxis",
             Self::Konsole => "Konsole",
             Self::Xfce4Terminal => "Xfce Terminal",
             Self::Foot => "foot",
+            Self::Tilix => "Tilix",
+            Self::Terminator => "Terminator",
             Self::Xterm => "xterm",
             Self::MacOsTerminalApp => "Terminal.app",
             Self::MacOsITerm2 => "iTerm2",
@@ -60,9 +68,13 @@ impl TerminalPreset {
             Self::Alacritty => "alacritty",
             Self::WezTerm => "wezterm",
             Self::GnomeTerminal => "gnome-terminal",
+            Self::GnomeConsole => "kgx",
+            Self::Ptyxis => "ptyxis",
             Self::Konsole => "konsole",
             Self::Xfce4Terminal => "xfce4-terminal",
             Self::Foot => "foot",
+            Self::Tilix => "tilix",
+            Self::Terminator => "terminator",
             Self::Xterm => "xterm",
             Self::MacOsTerminalApp | Self::MacOsITerm2 => "osascript",
             Self::MacOsWarp => "open",
@@ -81,13 +93,25 @@ impl TerminalPreset {
             "alacritty" => Some(Self::Alacritty),
             "wezterm" => Some(Self::WezTerm),
             "gnome-terminal" => Some(Self::GnomeTerminal),
+            "kgx" => Some(Self::GnomeConsole),
+            "ptyxis" => Some(Self::Ptyxis),
             "konsole" => Some(Self::Konsole),
             "xfce4-terminal" => Some(Self::Xfce4Terminal),
             "foot" => Some(Self::Foot),
+            "tilix" => Some(Self::Tilix),
+            "terminator" => Some(Self::Terminator),
             "xterm" => Some(Self::Xterm),
             _ => None,
         }
     }
+}
+
+/// An installed external terminal detected on the current system with its resolved path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DetectedTerminal {
+    pub preset: TerminalPreset,
+    pub display_name: &'static str,
+    pub executable_path: PathBuf,
 }
 
 /// User-configured terminal selection mode.
@@ -161,16 +185,24 @@ pub fn is_valid_session_id(id: &str) -> bool {
 pub struct TerminalLauncher;
 
 impl TerminalLauncher {
-    /// Detects installed terminal presets on the current OS in priority order.
-    pub fn detect_available() -> Vec<TerminalPreset> {
+    /// Detects installed terminals on the current OS in priority order with resolved paths.
+    pub fn detect_installed() -> Vec<DetectedTerminal> {
         let path_env = std::env::var_os("PATH");
         let terminal_env = std::env::var_os("TERMINAL");
         let home_env = std::env::var_os("HOME");
-        detect_available_with_env(
+        detect_installed_with_env(
             path_env.as_deref(),
             terminal_env.as_deref(),
             home_env.as_deref(),
         )
+    }
+
+    /// Detects installed terminal presets on the current OS in priority order.
+    pub fn detect_available() -> Vec<TerminalPreset> {
+        Self::detect_installed()
+            .into_iter()
+            .map(|d| d.preset)
+            .collect()
     }
 
     /// Locates the `connmgr-helper` binary adjacent to `std::env::current_exe()`,
@@ -358,15 +390,19 @@ fn resolve_direct_file(candidate: &Path) -> Option<PathBuf> {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-const LINUX_DETECTION_ORDER: [TerminalPreset; 9] = [
+const LINUX_DETECTION_ORDER: [TerminalPreset; 13] = [
     TerminalPreset::Ghostty,
     TerminalPreset::Kitty,
     TerminalPreset::Alacritty,
     TerminalPreset::WezTerm,
     TerminalPreset::GnomeTerminal,
+    TerminalPreset::GnomeConsole,
+    TerminalPreset::Ptyxis,
     TerminalPreset::Konsole,
     TerminalPreset::Xfce4Terminal,
     TerminalPreset::Foot,
+    TerminalPreset::Tilix,
+    TerminalPreset::Terminator,
     TerminalPreset::Xterm,
 ];
 
@@ -390,7 +426,7 @@ const WINDOWS_DETECTION_ORDER: [TerminalPreset; 4] = [
 ];
 
 enum AutoTarget {
-    Preset(TerminalPreset),
+    Preset(TerminalPreset, PathBuf),
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     CustomTerminalEnv(PathBuf),
 }
@@ -409,22 +445,30 @@ fn resolve_terminal_env_override(
     if let Some(name) = resolved.file_name().and_then(OsStr::to_str)
         && let Some(preset) = TerminalPreset::from_linux_binary_name(name)
     {
-        return Some(AutoTarget::Preset(preset));
+        return Some(AutoTarget::Preset(preset, resolved));
     }
     Some(AutoTarget::CustomTerminalEnv(resolved))
 }
 
-fn detect_available_with_env(
+fn detect_installed_with_env(
     path_env: Option<&OsStr>,
     terminal_env: Option<&OsStr>,
     home_env: Option<&OsStr>,
-) -> Vec<TerminalPreset> {
+) -> Vec<DetectedTerminal> {
     #[cfg(target_os = "macos")]
     {
         let _ = terminal_env;
         MACOS_DETECTION_ORDER
             .into_iter()
-            .filter(|&preset| is_preset_available(preset, path_env, home_env))
+            .filter_map(|preset| {
+                resolve_preset_path(preset, path_env, home_env).map(|executable_path| {
+                    DetectedTerminal {
+                        preset,
+                        display_name: preset.display_name(),
+                        executable_path,
+                    }
+                })
+            })
             .collect()
     }
 
@@ -433,31 +477,62 @@ fn detect_available_with_env(
         let _ = (terminal_env, home_env);
         WINDOWS_DETECTION_ORDER
             .into_iter()
-            .filter(|&preset| is_preset_available(preset, path_env, None))
+            .filter_map(|preset| {
+                resolve_preset_path(preset, path_env, None).map(|executable_path| {
+                    DetectedTerminal {
+                        preset,
+                        display_name: preset.display_name(),
+                        executable_path,
+                    }
+                })
+            })
             .collect()
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = home_env;
-        detect_linux_available(path_env, terminal_env)
+        detect_linux_installed(path_env, terminal_env)
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn detect_linux_available(
+#[cfg(test)]
+fn detect_available_with_env(
     path_env: Option<&OsStr>,
     terminal_env: Option<&OsStr>,
+    home_env: Option<&OsStr>,
 ) -> Vec<TerminalPreset> {
+    detect_installed_with_env(path_env, terminal_env, home_env)
+        .into_iter()
+        .map(|d| d.preset)
+        .collect()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn detect_linux_installed(
+    path_env: Option<&OsStr>,
+    terminal_env: Option<&OsStr>,
+) -> Vec<DetectedTerminal> {
     let mut detected = Vec::new();
-    if let Some(AutoTarget::Preset(preset)) = resolve_terminal_env_override(terminal_env, path_env)
+    if let Some(AutoTarget::Preset(preset, executable_path)) =
+        resolve_terminal_env_override(terminal_env, path_env)
     {
-        detected.push(preset);
+        detected.push(DetectedTerminal {
+            preset,
+            display_name: preset.display_name(),
+            executable_path,
+        });
     }
 
     for preset in LINUX_DETECTION_ORDER {
-        if !detected.contains(&preset) && is_preset_available(preset, path_env, None) {
-            detected.push(preset);
+        if !detected.iter().any(|d| d.preset == preset)
+            && let Some(executable_path) = resolve_preset_path(preset, path_env, None)
+        {
+            detected.push(DetectedTerminal {
+                preset,
+                display_name: preset.display_name(),
+                executable_path,
+            });
         }
     }
     detected
@@ -473,10 +548,45 @@ fn resolve_auto_target(
         return Some(target);
     }
 
-    detect_available_with_env(path_env, terminal_env, home_env)
+    detect_installed_with_env(path_env, terminal_env, home_env)
         .into_iter()
         .next()
-        .map(AutoTarget::Preset)
+        .map(|d| AutoTarget::Preset(d.preset, d.executable_path))
+}
+
+fn resolve_preset_path(
+    preset: TerminalPreset,
+    path_env: Option<&OsStr>,
+    home_env: Option<&OsStr>,
+) -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        match preset {
+            TerminalPreset::MacOsTerminalApp => {
+                resolve_executable(Path::new("osascript"), path_env)?;
+                macos_app_path("Terminal.app", home_env)
+            }
+            TerminalPreset::MacOsITerm2 => {
+                resolve_executable(Path::new("osascript"), path_env)?;
+                macos_app_path("iTerm.app", home_env)
+            }
+            TerminalPreset::MacOsWarp => {
+                resolve_executable(Path::new("open"), path_env)?;
+                macos_app_path("Warp.app", home_env)
+            }
+            TerminalPreset::Ghostty
+            | TerminalPreset::Kitty
+            | TerminalPreset::Alacritty
+            | TerminalPreset::WezTerm => resolve_macos_preset_binary(preset, path_env, home_env),
+            _ => resolve_executable(Path::new(preset.program_name()), path_env),
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = home_env;
+        resolve_executable(Path::new(preset.program_name()), path_env)
+    }
 }
 
 fn is_preset_available(
@@ -484,54 +594,29 @@ fn is_preset_available(
     path_env: Option<&OsStr>,
     home_env: Option<&OsStr>,
 ) -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        match preset {
-            TerminalPreset::MacOsTerminalApp => {
-                resolve_executable(Path::new("osascript"), path_env).is_some()
-                    && macos_app_exists("Terminal.app", home_env)
-            }
-            TerminalPreset::MacOsITerm2 => {
-                resolve_executable(Path::new("osascript"), path_env).is_some()
-                    && macos_app_exists("iTerm.app", home_env)
-            }
-            TerminalPreset::MacOsWarp => {
-                resolve_executable(Path::new("open"), path_env).is_some()
-                    && macos_app_exists("Warp.app", home_env)
-            }
-            TerminalPreset::Ghostty
-            | TerminalPreset::Kitty
-            | TerminalPreset::Alacritty
-            | TerminalPreset::WezTerm => {
-                resolve_macos_preset_binary(preset, path_env, home_env).is_some()
-            }
-            _ => resolve_executable(Path::new(preset.program_name()), path_env).is_some(),
-        }
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = home_env;
-        resolve_executable(Path::new(preset.program_name()), path_env).is_some()
-    }
+    resolve_preset_path(preset, path_env, home_env).is_some()
 }
 
 #[cfg(target_os = "macos")]
-fn macos_app_exists(bundle_name: &str, home_env: Option<&OsStr>) -> bool {
-    let system_app = Path::new("/System/Applications").join(bundle_name);
-    let system_util = Path::new("/System/Applications/Utilities").join(bundle_name);
-    let root_app = Path::new("/Applications").join(bundle_name);
-    let root_util = Path::new("/Applications/Utilities").join(bundle_name);
-    if system_app.is_dir() || system_util.is_dir() || root_app.is_dir() || root_util.is_dir() {
-        return true;
+fn macos_app_path(bundle_name: &str, home_env: Option<&OsStr>) -> Option<PathBuf> {
+    let candidates = [
+        Path::new("/System/Applications").join(bundle_name),
+        Path::new("/System/Applications/Utilities").join(bundle_name),
+        Path::new("/Applications").join(bundle_name),
+        Path::new("/Applications/Utilities").join(bundle_name),
+    ];
+    for candidate in candidates {
+        if candidate.is_dir() {
+            return Some(candidate);
+        }
     }
     if let Some(home) = home_env {
         let user_app = Path::new(home).join("Applications").join(bundle_name);
         if user_app.is_dir() {
-            return true;
+            return Some(user_app);
         }
     }
-    false
+    None
 }
 
 #[cfg(target_os = "macos")]
@@ -637,7 +722,7 @@ fn build_command_with_env(
 
     match config {
         TerminalConfig::Auto => match resolve_auto_target(path_env, terminal_env, home_env) {
-            Some(AutoTarget::Preset(preset)) => Ok(build_preset_command(
+            Some(AutoTarget::Preset(preset, _)) => Ok(build_preset_command(
                 preset,
                 &helper_str,
                 session_id,
@@ -712,8 +797,13 @@ fn build_preset_command(
         TerminalPreset::Ghostty
         | TerminalPreset::Alacritty
         | TerminalPreset::Konsole
+        | TerminalPreset::Tilix
         | TerminalPreset::Xterm => vec!["-e".to_owned(), helper, launch_flag, sid],
-        TerminalPreset::Kitty | TerminalPreset::GnomeTerminal | TerminalPreset::Foot => {
+        TerminalPreset::Kitty
+        | TerminalPreset::GnomeTerminal
+        | TerminalPreset::GnomeConsole
+        | TerminalPreset::Ptyxis
+        | TerminalPreset::Foot => {
             vec!["--".to_owned(), helper, launch_flag, sid]
         }
         TerminalPreset::WezTerm => {
@@ -725,7 +815,9 @@ fn build_preset_command(
                 sid,
             ]
         }
-        TerminalPreset::Xfce4Terminal => vec!["-x".to_owned(), helper, launch_flag, sid],
+        TerminalPreset::Xfce4Terminal | TerminalPreset::Terminator => {
+            vec!["-x".to_owned(), helper, launch_flag, sid]
+        }
         TerminalPreset::MacOsTerminalApp => macos_applescript_args(
             "    tell application \"Terminal\"\n        activate\n        do script shellCmd\n    end tell",
             helper,
@@ -1485,5 +1577,151 @@ mod tests {
             ],
             "substituted {{exe}} value must not be re-scanned for {{session_id}}"
         );
+    }
+
+    #[test]
+    fn build_command_supports_new_linux_presets() {
+        let helper = Path::new("/opt/my apps/connmgr-helper");
+
+        let ptyxis = TerminalLauncher::build_command(
+            &TerminalConfig::Preset(TerminalPreset::Ptyxis),
+            helper,
+            VALID_SESSION_ID,
+        )
+        .expect("ptyxis command");
+        assert_eq!(ptyxis.program, PathBuf::from("ptyxis"));
+        assert_eq!(
+            ptyxis.args,
+            vec![
+                "--",
+                "/opt/my apps/connmgr-helper",
+                "--launch-ssh",
+                VALID_SESSION_ID
+            ]
+        );
+        assert_eq!(TerminalPreset::Ptyxis.display_name(), "Ptyxis");
+
+        let kgx = TerminalLauncher::build_command(
+            &TerminalConfig::Preset(TerminalPreset::GnomeConsole),
+            helper,
+            VALID_SESSION_ID,
+        )
+        .expect("kgx command");
+        assert_eq!(kgx.program, PathBuf::from("kgx"));
+        assert_eq!(
+            kgx.args,
+            vec![
+                "--",
+                "/opt/my apps/connmgr-helper",
+                "--launch-ssh",
+                VALID_SESSION_ID
+            ]
+        );
+        assert_eq!(
+            TerminalPreset::GnomeConsole.display_name(),
+            "GNOME Console (kgx)"
+        );
+
+        let tilix = TerminalLauncher::build_command(
+            &TerminalConfig::Preset(TerminalPreset::Tilix),
+            helper,
+            VALID_SESSION_ID,
+        )
+        .expect("tilix command");
+        assert_eq!(tilix.program, PathBuf::from("tilix"));
+        assert_eq!(
+            tilix.args,
+            vec![
+                "-e",
+                "/opt/my apps/connmgr-helper",
+                "--launch-ssh",
+                VALID_SESSION_ID
+            ]
+        );
+        assert_eq!(TerminalPreset::Tilix.display_name(), "Tilix");
+
+        let terminator = TerminalLauncher::build_command(
+            &TerminalConfig::Preset(TerminalPreset::Terminator),
+            helper,
+            VALID_SESSION_ID,
+        )
+        .expect("terminator command");
+        assert_eq!(terminator.program, PathBuf::from("terminator"));
+        assert_eq!(
+            terminator.args,
+            vec![
+                "-x",
+                "/opt/my apps/connmgr-helper",
+                "--launch-ssh",
+                VALID_SESSION_ID
+            ]
+        );
+        assert_eq!(TerminalPreset::Terminator.display_name(), "Terminator");
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[test]
+    fn detect_installed_with_env_returns_only_installed_with_paths_and_respects_terminal_env() {
+        let dir = TestDir::new("detect_installed");
+        let ptyxis_path = dir.create_executable("ptyxis");
+        let kgx_path = dir.create_executable("kgx");
+        let tilix_path = dir.create_executable("tilix");
+        let terminator_path = dir.create_executable("terminator");
+        let xterm_path = dir.create_executable("xterm");
+
+        let path_env = dir.path().as_os_str();
+        let detected = detect_installed_with_env(Some(path_env), None, None);
+        assert_eq!(
+            detected,
+            vec![
+                DetectedTerminal {
+                    preset: TerminalPreset::GnomeConsole,
+                    display_name: "GNOME Console (kgx)",
+                    executable_path: kgx_path.clone(),
+                },
+                DetectedTerminal {
+                    preset: TerminalPreset::Ptyxis,
+                    display_name: "Ptyxis",
+                    executable_path: ptyxis_path.clone(),
+                },
+                DetectedTerminal {
+                    preset: TerminalPreset::Tilix,
+                    display_name: "Tilix",
+                    executable_path: tilix_path.clone(),
+                },
+                DetectedTerminal {
+                    preset: TerminalPreset::Terminator,
+                    display_name: "Terminator",
+                    executable_path: terminator_path.clone(),
+                },
+                DetectedTerminal {
+                    preset: TerminalPreset::Xterm,
+                    display_name: "xterm",
+                    executable_path: xterm_path.clone(),
+                },
+            ]
+        );
+
+        let term_env = OsString::from("terminator");
+        let promoted = detect_installed_with_env(Some(path_env), Some(&term_env), None);
+        assert_eq!(promoted.len(), 5);
+        assert_eq!(promoted[0].preset, TerminalPreset::Terminator);
+        assert_eq!(promoted[0].executable_path, terminator_path);
+        assert_eq!(
+            promoted
+                .iter()
+                .filter(|d| d.preset == TerminalPreset::Terminator)
+                .count(),
+            1
+        );
+
+        let empty_path = OsString::new();
+        assert!(detect_installed_with_env(Some(&empty_path), None, None).is_empty());
+
+        let live_installed: Vec<TerminalPreset> = TerminalLauncher::detect_installed()
+            .into_iter()
+            .map(|d| d.preset)
+            .collect();
+        assert_eq!(TerminalLauncher::detect_available(), live_installed);
     }
 }

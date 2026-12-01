@@ -658,3 +658,36 @@ Check available cross-targets (`rustup target list --installed`) and run `cargo 
 git add docs/security-audit/ crates/
 git commit -m "chore(audit): complete security audit and final verification"
 ```
+
+---
+
+### Task 12: Detected Installed Default Terminal Selector & Final Whole-Branch Review Fix Wave
+
+**Files:**
+- Modify: `docs/superpowers/specs/2026-12-01-ssh-connection-manager-design.md`
+- Modify: `docs/superpowers/plans/2026-12-01-ssh-connection-manager.md`
+- Modify: `crates/terminal-launcher/src/lib.rs`
+- Modify: `crates/app-ui/src/state.rs`
+- Modify: `crates/app-ui/src/views/settings_modal.rs`
+- Modify: `crates/app-ui/src/views/mod.rs`
+- Modify: `crates/app-ui/src/views/connections.rs`
+- Modify: `crates/app-ui/src/views/header.rs`
+- Modify: `crates/app-ui/src/components/tabs.rs`
+- Modify: `locales/Default.yml`
+- Modify: `locales/id-id.yml`
+- Modify: `docs/security-audit/REPORT.md`
+
+**Interfaces:**
+- Consumes: `TerminalLauncher`, `AppState`, `AntTheme`, `I18nCatalog`
+- Produces:
+  - `TerminalPreset::{Ptyxis, GnomeConsole, Tilix, Terminator}`
+  - `pub struct DetectedTerminal { pub preset: TerminalPreset, pub display_name: &'static str, pub executable_path: PathBuf }`
+  - `TerminalLauncher::detect_installed() -> Vec<DetectedTerminal>` (with `detect_available()` delegating to it)
+  - Cached `SettingsModalState::detected_terminals` + `AppState::refresh_detected_terminals()` + UI selector listing only installed terminals + `Auto` + `Custom` + **Rescan**
+  - Final review fixes: IPv6 Quick Connect brackets (`ssh://ops@[::1]:2222`), `!has_open_modal()` gating on `Ctrl/Cmd+S` and `Ctrl/Cmd+K`, `860px`-safe wrapping header & scoped `ant_tabs` baseline, `loaded_config` sync before `vault.save()`, `REPORT.md` repo-relative link, stale key passphrase cleanup on unencrypted overwrite, default `-F` omission, and localization cleanups.
+
+- [ ] **Step 1: Write failing tests for `detect_installed()`, new Linux presets, IPv6 brackets, modal shortcut gating, `loaded_config` sync, and Settings terminal selection**
+- [ ] **Step 2: Run targeted tests to verify they fail**
+- [ ] **Step 3: Implement Task 12 feature and Final Review fixes across `terminal-launcher`, `app-ui`, `locales/`, and `docs/security-audit/REPORT.md`**
+- [ ] **Step 4: Run full workspace checks (`fmt --check`, `clippy -D warnings`, `test --workspace --offline --locked`, `test -p ssh-keys-core --release --offline --locked -- --include-ignored`, `build --workspace --offline --locked`)**
+- [ ] **Step 5: Commit and write `task-12-report.md`**

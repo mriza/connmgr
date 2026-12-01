@@ -76,6 +76,7 @@ connections:
     empty: "Belum ada profil SSH. Buat profil baru atau gunakan Koneksi Cepat."
     no_matches: "Tidak ada profil yang cocok dengan \"{query}\"."
     group_all: "Semua Profil ({count})"
+    vault_badge: "Brankas"
   quick_connect:
     title: "Koneksi Cepat"
     subtitle: "Hubungkan langsung ke target SSH tanpa mengubah konfigurasi terlebih dahulu."
@@ -127,6 +128,7 @@ connections:
     server_alive_count_max: "ServerAliveCountMax"
     connect_timeout: "ConnectTimeout (detik)"
     strict_host_key_checking: "StrictHostKeyChecking"
+    strict_host_key_checking_placeholder: "ask / accept-new / yes / no"
     option_unset: "Default (Tidak Diatur)"
     add_forward: "Tambah Aturan"
     custom_directives: "Direktif SSH Tambahan"
@@ -234,6 +236,7 @@ confirm:
 settings:
   title: "Pengaturan"
   subtitle: "Atur tema, bahasa, peluncur terminal, keamanan brankas, dan cadangan konfigurasi SSH."
+  warning_title: "Peringatan Pengaturan"
   appearance:
     heading: "Tampilan & Bahasa"
     theme_label: "Tema"
@@ -245,9 +248,16 @@ settings:
     language_indonesian: "Bahasa Indonesia (id-id)"
   terminal:
     heading: "Terminal Eksternal"
-    preset_label: "Aplikasi Terminal"
-    preset_auto: "Deteksi Otomatis"
-    preset_custom: "Perintah Kustom"
+    preset_label: "Terminal Default"
+    preset_auto: "Otomatis"
+    preset_auto_detected: "Otomatis ({name})"
+    preset_auto_none: "Otomatis (Tidak terdeteksi)"
+    preset_custom: "Perintah Kustom..."
+    missing_preset_option: "{name} (Tidak Terpasang)"
+    missing_preset_warning: "Terminal tersimpan \"{name}\" tidak terpasang atau tidak ada di PATH. Pilih terminal yang terpasang di bawah atau klik Pindai Ulang."
+    status_detected_count: "{count} terminal terpasang terdeteksi"
+    status_path: "Lokasi: {path}"
+    rescan: "Pindai Ulang"
     custom_exe_label: "Path Eksekusi"
     custom_exe_placeholder: "/usr/bin/alacritty"
     custom_args_label: "Templat Argumen"

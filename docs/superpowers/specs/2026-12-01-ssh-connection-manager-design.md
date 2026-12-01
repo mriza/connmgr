@@ -188,11 +188,12 @@ Passing secrets via CLI flags (`sshpass`), environment variables (`SSHPASS`), or
 - **Copy & Delete:** One-click copy `.pub` key to clipboard; delete key pair with explicit warning listing any `Host` profiles still referencing it.
 
 ### 5.5 `crates/terminal-launcher` — Multiplatform Terminal Launcher
-- **Auto-Detection Order (when Terminal = `Auto`):**
-  - **Linux:** `$TERMINAL` (resolved securely as executable name/path, never shell-evaluated) → `ghostty` → `kitty` → `alacritty` → `wezterm` → `gnome-terminal` → `konsole` → `xfce4-terminal` → `foot` → `xterm`.
+- **Installed Terminal Detection (`detect_installed`) & Auto-Detection Order:**
+  - **Linux:** `$TERMINAL` (resolved securely as executable name/path, never shell-evaluated) → `ghostty` → `kitty` → `alacritty` → `wezterm` → `gnome-terminal` → `kgx` (GNOME Console) → `ptyxis` → `konsole` → `xfce4-terminal` → `foot` → `tilix` → `terminator` → `xterm`.
   - **macOS:** `Terminal.app` (default), with built-in presets for `iTerm2`, `Ghostty`, `WezTerm`, `Alacritty`, `Kitty`, `Warp`. Invoked via `osascript` using `on run argv` so the executable path and `session_id` are passed as positional AppleScript arguments rather than string-interpolated.
   - **Windows:** `wt.exe` (Windows Terminal) → `pwsh.exe` → `powershell.exe` → `cmd.exe`.
-- **Custom Terminal Setting:** Users can select any detected preset or configure a custom executable path + argument template (stored as an argument array where `{exe}` and `{args...}` are substituted directly into `Command::args` without invoking `sh -c` or `cmd /c`).
+  - `TerminalLauncher::detect_installed()` returns ONLY terminals actually detected on the current system in priority order, paired with their resolved executable/application path (`DetectedTerminal { preset, display_name, executable_path }`).
+- **Default Terminal Selection & Custom Terminal Setting:** Users can keep `Auto` (uses top detected terminal), pick any **detected installed terminal** from the system as their persisted default terminal (with a warning if a previously saved preset is no longer installed), or configure a custom executable path + argument template (stored as an argument array where `{exe}` and `{args...}` are substituted directly into `Command::args` without invoking `sh -c` or `cmd /c`).
 - **Pre-flight Validation:** Before launching, verifies `ssh` exists on `PATH` (or configured path), checks target terminal availability, and surfaces actionable translated errors in an Ant Design alert/modal if missing.
 
 ### 5.6 `crates/design-tokens` & `crates/app-ui/src/theme/` — Zero-Hardcoded-Styling Ant Design System
@@ -264,7 +265,7 @@ Guided by Ant Design layout principles and `dembrandt-skills` UX heuristics:
 - **Settings Modal:**
   - Theme Mode (`System` / `Light` / `Dark`)
   - Language (`English (Default)` / `Bahasa Indonesia`)
-  - Terminal Launcher (`Auto` / OS-specific presets / `Custom` command + args)
+  - Terminal Launcher (`Auto` / detected installed terminals cached on modal open with resolved executable path & manual **Rescan** button + missing-preset warning / `Custom` command + args)
   - Vault Settings (Enable/Change Master Password, Auto-lock timeout, Opt-in OS Keyring unlock toggle)
   - `~/.ssh/config` Path & Backups viewer/restore trigger
 - **App Preferences (`settings.toml`):** Stored in OS config dir (`directories::ProjectDirs`), containing *only* UI preferences (`theme_mode`, `locale`, `terminal`, `vault_autolock_minutes`, `use_os_keyring`, optional `ssh_config_path`) — never SSH profiles or credentials.

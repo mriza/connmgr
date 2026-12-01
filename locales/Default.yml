@@ -76,6 +76,7 @@ connections:
     empty: "No SSH profiles yet. Create a profile or use Quick Connect."
     no_matches: "No profiles match \"{query}\"."
     group_all: "All Profiles ({count})"
+    vault_badge: "Vault"
   quick_connect:
     title: "Quick Connect"
     subtitle: "Connect immediately to an SSH target without modifying your config first."
@@ -127,6 +128,7 @@ connections:
     server_alive_count_max: "ServerAliveCountMax"
     connect_timeout: "ConnectTimeout (seconds)"
     strict_host_key_checking: "StrictHostKeyChecking"
+    strict_host_key_checking_placeholder: "ask / accept-new / yes / no"
     option_unset: "Default (Unset)"
     add_forward: "Add Rule"
     custom_directives: "Additional SSH Directives"
@@ -234,6 +236,7 @@ confirm:
 settings:
   title: "Settings"
   subtitle: "Configure theme, language, terminal launcher, vault security, and SSH config backups."
+  warning_title: "Settings Warning"
   appearance:
     heading: "Appearance & Language"
     theme_label: "Theme"
@@ -245,9 +248,16 @@ settings:
     language_indonesian: "Bahasa Indonesia (id-id)"
   terminal:
     heading: "External Terminal"
-    preset_label: "Terminal Application"
-    preset_auto: "Auto-detect"
-    preset_custom: "Custom Command"
+    preset_label: "Default Terminal"
+    preset_auto: "Auto"
+    preset_auto_detected: "Auto ({name})"
+    preset_auto_none: "Auto (None detected)"
+    preset_custom: "Custom Command..."
+    missing_preset_option: "{name} (Not Installed)"
+    missing_preset_warning: "Saved terminal \"{name}\" is not installed or not on PATH. Pick an installed terminal below or click Rescan."
+    status_detected_count: "{count} installed terminal(s) detected"
+    status_path: "Path: {path}"
+    rescan: "Rescan"
     custom_exe_label: "Executable Path"
     custom_exe_placeholder: "/usr/bin/alacritty"
     custom_args_label: "Argument Template"

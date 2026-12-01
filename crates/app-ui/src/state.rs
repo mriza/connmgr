@@ -17,7 +17,9 @@ use ssh_config_core::{
     validate_host_draft,
 };
 use ssh_keys_core::{DiscoveredKey, GenerateKeyRequest, KeyAlgorithm, KeyError, SshKeyManager};
-use terminal_launcher::{LaunchError, TerminalConfig, TerminalLauncher};
+use terminal_launcher::{
+    DetectedTerminal, LaunchError, TerminalConfig, TerminalLauncher, TerminalPreset,
+};
 use vault_core::{KeyringBackend, OsKeyringBackend, VaultError, VaultSession, VaultStore};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -304,6 +306,7 @@ pub struct DeleteKeyConfirmState {
 #[derive(Debug, Default)]
 pub struct SettingsModalState {
     pub open: bool,
+    pub detected_terminals: Vec<DetectedTerminal>,
     pub custom_terminal_exe: String,
     pub custom_terminal_args: String,
     pub ssh_config_path_input: String,
@@ -375,19 +378,20 @@ impl AppState {
         keyring: Box<dyn KeyringBackend>,
         now: Instant,
     ) -> Self {
+        let catalog = I18nCatalog::load_embedded().expect("embedded locales must parse");
         let mut initial_banner = None;
         let settings = match AppSettings::load_from_path(&paths.settings_path) {
             Ok(s) => s,
             Err(err) => {
+                let fallback = AppSettings::default();
                 initial_banner = Some(StatusBanner {
                     severity: StatusSeverity::Warning,
-                    title: "Settings Warning".to_owned(),
+                    title: catalog.t(fallback.locale, "settings.warning_title"),
                     body: Some(err.to_string()),
                 });
-                AppSettings::default()
+                fallback
             }
         };
-        let catalog = I18nCatalog::load_embedded().expect("embedded locales must parse");
         let ssh_path = settings
             .ssh_config_path
             .clone()
@@ -671,6 +675,21 @@ impl AppState {
         self.check_autolock_at(Instant::now())
     }
 
+    /// Returns `true` when any modal or confirmation dialog is currently open.
+    pub fn has_open_modal(&self) -> bool {
+        self.settings_modal.open
+            || self.quick_connect.open
+            || self.pending_unsaved_action.is_some()
+            || self.pending_conflict.is_some()
+            || self.confirm_delete_profile
+            || self.confirm_clear_password
+            || self.confirm_delete_key.is_some()
+            || self.generate_key_modal.open
+            || self.key_passphrase_modal.open
+            || self.public_key_modal.open
+            || self.active_prompt().is_some()
+    }
+
     /// Processes per-frame inactivity checks, input activity, IPC polling, and shortcuts in strict order.
     pub fn process_frame_tick(
         &mut self,
@@ -684,7 +703,7 @@ impl AppState {
             self.record_activity_at(now);
         }
         self.poll_ipc();
-        if self.is_unlocked() {
+        if self.is_unlocked() && !self.has_open_modal() {
             if focus_search {
                 self.focus_search_requested = true;
             }
@@ -1295,6 +1314,11 @@ impl AppState {
         match SshConfigStore::save_atomic(&mut candidate, force_overwrite) {
             Ok(SaveOutcome::Saved { .. }) => {
                 let new_alias = draft.patterns.first().cloned().unwrap_or_default();
+                self.loaded_config = candidate;
+                self.pending_conflict = None;
+                self.selected_host_index = Some(saved_index);
+                self.refresh_keys();
+
                 let mut vault_changed = false;
                 let entered_pw_is_empty = self
                     .editor
@@ -1334,6 +1358,10 @@ impl AppState {
                     }
 
                     if vault_changed && let Err(err) = vault.save() {
+                        if let Some(ed) = self.editor.as_mut() {
+                            ed.original_index = Some(saved_index);
+                            ed.original_alias = (!new_alias.is_empty()).then(|| new_alias.clone());
+                        }
                         let msg = err.to_string();
                         self.banner = Some(StatusBanner {
                             severity: StatusSeverity::Error,
@@ -1344,9 +1372,6 @@ impl AppState {
                     }
                 }
 
-                self.loaded_config = candidate;
-                self.pending_conflict = None;
-                self.refresh_keys();
                 self.select_host(saved_index);
                 self.banner = Some(StatusBanner {
                     severity: StatusSeverity::Success,
@@ -1399,13 +1424,6 @@ impl AppState {
 
         match SshConfigStore::save_atomic(&mut candidate, force_overwrite) {
             Ok(SaveOutcome::Saved { .. }) => {
-                if let Some(vault) = self.vault_session.as_mut()
-                    && !alias.is_empty()
-                    && vault.remove_host_password(&alias)
-                    && let Err(err) = vault.save()
-                {
-                    return Err(err.to_string());
-                }
                 self.loaded_config = candidate;
                 self.pending_conflict = None;
                 self.confirm_delete_profile = false;
@@ -1417,6 +1435,19 @@ impl AppState {
                 self.refresh_keys();
                 if let Some(first) = self.loaded_config.doc.hosts().first() {
                     self.select_host(first.index);
+                }
+                if let Some(vault) = self.vault_session.as_mut()
+                    && !alias.is_empty()
+                    && vault.remove_host_password(&alias)
+                    && let Err(err) = vault.save()
+                {
+                    let msg = err.to_string();
+                    self.banner = Some(StatusBanner {
+                        severity: StatusSeverity::Error,
+                        title: self.t("errors.title"),
+                        body: Some(msg.clone()),
+                    });
+                    return Err(msg);
                 }
                 self.banner = Some(StatusBanner {
                     severity: StatusSeverity::Success,
@@ -1633,6 +1664,19 @@ impl AppState {
         self.launch_ssh_target(&target_arg, None, &[])
     }
 
+    /// Returns the custom SSH config path for `ssh -F`, or `None` when using default `~/.ssh/config`.
+    pub fn launch_ssh_config_path(&self) -> Option<PathBuf> {
+        self.settings.ssh_config_path.clone()
+    }
+
+    fn describe_terminal_config(&self, config: &TerminalConfig) -> String {
+        match config {
+            TerminalConfig::Auto => self.t("settings.terminal.preset_auto"),
+            TerminalConfig::Preset(p) => p.display_name().to_owned(),
+            TerminalConfig::Custom { executable, .. } => executable.display().to_string(),
+        }
+    }
+
     fn launch_ssh_target(
         &mut self,
         ssh_destination: &str,
@@ -1647,7 +1691,7 @@ impl AppState {
                     self.t("errors.ssh_missing.body"),
                 ),
                 LaunchError::NoTerminalDetected | LaunchError::MissingTerminalBinary(_) => {
-                    let term_name = describe_terminal_config(&self.settings.terminal);
+                    let term_name = self.describe_terminal_config(&self.settings.terminal);
                     (
                         self.t("errors.terminal_missing.title"),
                         self.t_args("errors.terminal_missing.body", &[("terminal", &term_name)]),
@@ -1682,7 +1726,7 @@ impl AppState {
 
         let plan = LaunchPlan {
             host_alias: ssh_destination.to_owned(),
-            ssh_config_path: Some(self.effective_ssh_config_path()),
+            ssh_config_path: self.launch_ssh_config_path(),
             ssh_binary,
             host_password,
             key_passphrase,
@@ -1915,17 +1959,25 @@ impl AppState {
             Ok(created) => {
                 if self.generate_key_modal.save_passphrase_to_vault
                     && !self.generate_key_modal.passphrase.is_empty()
-                    && let Some(vault) = self.vault_session.as_mut()
                 {
-                    vault.set_key_passphrase(
-                        &created.private_path,
-                        SecretString::from(self.generate_key_modal.passphrase.as_str()),
-                    );
-                    if let Err(err) = vault.save() {
-                        let msg = err.to_string();
-                        self.generate_key_modal.error = Some(msg.clone());
-                        return Err(msg);
+                    if let Some(vault) = self.vault_session.as_mut() {
+                        vault.set_key_passphrase(
+                            &created.private_path,
+                            SecretString::from(self.generate_key_modal.passphrase.as_str()),
+                        );
+                        if let Err(err) = vault.save() {
+                            let msg = err.to_string();
+                            self.generate_key_modal.error = Some(msg.clone());
+                            return Err(msg);
+                        }
                     }
+                } else if let Some(vault) = self.vault_session.as_mut()
+                    && vault.remove_key_passphrase(&created.private_path)
+                    && let Err(err) = vault.save()
+                {
+                    let msg = err.to_string();
+                    self.generate_key_modal.error = Some(msg.clone());
+                    return Err(msg);
                 }
                 let alg_label = created.algorithm.clone();
                 let key_name = created.name.clone();
@@ -2033,6 +2085,27 @@ impl AppState {
 
     // --- Settings, Theme, Locale, Vault Security & Backups ---
 
+    /// Refreshes the cached list of detected installed external terminals.
+    pub fn refresh_detected_terminals(&mut self) {
+        self.settings_modal.detected_terminals = TerminalLauncher::detect_installed();
+    }
+
+    /// Returns the saved terminal preset if it is not among the currently detected installed terminals.
+    pub fn missing_saved_terminal_preset(&self) -> Option<TerminalPreset> {
+        match self.settings.terminal {
+            TerminalConfig::Preset(saved)
+                if !self
+                    .settings_modal
+                    .detected_terminals
+                    .iter()
+                    .any(|d| d.preset == saved) =>
+            {
+                Some(saved)
+            }
+            _ => None,
+        }
+    }
+
     pub fn open_settings_modal(&mut self) {
         let (exe, args) = match &self.settings.terminal {
             TerminalConfig::Custom { executable, args } => {
@@ -2057,6 +2130,7 @@ impl AppState {
             backups,
             ..Default::default()
         };
+        self.refresh_detected_terminals();
     }
 
     pub fn set_theme_mode(&mut self, mode: ThemeMode) {
@@ -2291,14 +2365,6 @@ fn expand_identity_path(raw: &str, ssh_dir: &Path, home_dir: Option<&Path>) -> P
     }
 }
 
-fn describe_terminal_config(config: &TerminalConfig) -> String {
-    match config {
-        TerminalConfig::Auto => "Auto".to_owned(),
-        TerminalConfig::Preset(p) => p.display_name().to_owned(),
-        TerminalConfig::Custom { executable, .. } => executable.display().to_string(),
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuickConnectTarget {
     pub user: Option<String>,
@@ -2308,9 +2374,16 @@ pub struct QuickConnectTarget {
 
 impl QuickConnectTarget {
     pub fn to_ssh_destination(&self) -> String {
+        let uri_host = if self.host.contains(':')
+            && !(self.host.starts_with('[') && self.host.ends_with(']'))
+        {
+            format!("[{}]", self.host)
+        } else {
+            self.host.clone()
+        };
         match (&self.user, self.port) {
-            (Some(u), Some(p)) => format!("ssh://{u}@{}:{p}", self.host),
-            (None, Some(p)) => format!("ssh://{}:{p}", self.host),
+            (Some(u), Some(p)) => format!("ssh://{u}@{uri_host}:{p}"),
+            (None, Some(p)) => format!("ssh://{uri_host}:{p}"),
             (Some(u), None) => format!("{u}@{}", self.host),
             (None, None) => self.host.clone(),
         }
@@ -2866,6 +2939,239 @@ mod tests {
             "restore_backup failure must clear pending_restore_backup modal"
         );
         assert!(state.settings_modal.error.is_some());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn settings_modal_caches_detected_terminals_persists_preset_and_flags_missing_preset() {
+        let (root, paths) = temp_test_paths("settings-terminal-selector");
+        let t0 = Instant::now();
+        let mut state =
+            AppState::with_keyring_and_now(paths.clone(), Box::new(MemoryKeyring::new()), t0);
+        state
+            .setup_vault("master-pass-123", "master-pass-123", false, t0)
+            .expect("setup");
+
+        state.open_settings_modal();
+        assert_eq!(
+            state.settings_modal.detected_terminals,
+            TerminalLauncher::detect_installed()
+        );
+
+        let chosen = terminal_launcher::TerminalPreset::Ptyxis;
+        state.set_terminal_config(TerminalConfig::Preset(chosen));
+        let reloaded = crate::settings::AppSettings::load_from_path(&paths.settings_path)
+            .expect("reload settings");
+        assert_eq!(reloaded.terminal, TerminalConfig::Preset(chosen));
+
+        state.settings_modal.detected_terminals.clear();
+        assert_eq!(state.missing_saved_terminal_preset(), Some(chosen));
+
+        state
+            .settings_modal
+            .detected_terminals
+            .push(terminal_launcher::DetectedTerminal {
+                preset: chosen,
+                display_name: chosen.display_name(),
+                executable_path: PathBuf::from("/usr/bin/ptyxis"),
+            });
+        assert_eq!(state.missing_saved_terminal_preset(), None);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ipv6_quick_connect_wraps_brackets_in_ssh_uri() {
+        let with_user_port =
+            parse_quick_connect_target("ops@[::1]:2222").expect("parse ipv6 with user and port");
+        assert_eq!(with_user_port.to_ssh_destination(), "ssh://ops@[::1]:2222");
+
+        let with_port_only =
+            parse_quick_connect_target("[::1]:2222").expect("parse ipv6 with port");
+        assert_eq!(with_port_only.to_ssh_destination(), "ssh://[::1]:2222");
+
+        let with_user_only =
+            parse_quick_connect_target("ops@::1").expect("parse bare ipv6 with user");
+        assert_eq!(with_user_only.to_ssh_destination(), "ops@::1");
+
+        let bare = parse_quick_connect_target("::1").expect("parse bare ipv6");
+        assert_eq!(bare.to_ssh_destination(), "::1");
+    }
+
+    #[test]
+    fn process_frame_tick_gates_shortcuts_when_modal_is_open() {
+        let (root, paths) = temp_test_paths("modal-shortcut-gate");
+        let t0 = Instant::now();
+        let mut state =
+            AppState::with_keyring_and_now(paths.clone(), Box::new(MemoryKeyring::new()), t0);
+        state
+            .setup_vault("master-pass-123", "master-pass-123", false, t0)
+            .expect("setup");
+
+        state.start_new_profile();
+        if let Some(ed) = &mut state.editor {
+            ed.patterns_text = "gated-host".to_owned();
+            ed.hostname = "10.0.0.42".to_owned();
+        }
+
+        state.open_settings_modal();
+        assert!(state.has_open_modal());
+        state.process_frame_tick(true, true, true, t0);
+        assert!(!state.focus_search_requested);
+        assert!(state.hosts().is_empty());
+
+        state.settings_modal.open = false;
+        state.quick_connect.open = true;
+        assert!(state.has_open_modal());
+        state.process_frame_tick(true, true, true, t0);
+        assert!(!state.focus_search_requested);
+        assert!(state.hosts().is_empty());
+
+        state.quick_connect.open = false;
+        assert!(!state.has_open_modal());
+        state.process_frame_tick(true, true, true, t0);
+        assert!(state.focus_search_requested);
+        assert_eq!(state.hosts().len(), 1);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn loaded_config_updates_before_vault_save_error_on_save_and_delete() {
+        let (root, paths) = temp_test_paths("loaded-config-vault-err");
+        let t0 = Instant::now();
+        let mut state =
+            AppState::with_keyring_and_now(paths.clone(), Box::new(MemoryKeyring::new()), t0);
+        state
+            .setup_vault("master-pass-123", "master-pass-123", false, t0)
+            .expect("setup");
+
+        state.start_new_profile();
+        if let Some(ed) = &mut state.editor {
+            ed.patterns_text = "alpha".to_owned();
+            ed.hostname = "10.0.0.1".to_owned();
+        }
+        state.save_editor_profile(false).expect("initial save");
+
+        // Force vault.save() to fail by replacing vault_path with a directory.
+        fs::remove_file(&paths.vault_path).expect("remove vault file");
+        fs::create_dir(&paths.vault_path).expect("create dir at vault path");
+
+        if let Some(ed) = &mut state.editor {
+            ed.user = "deploy".to_owned();
+            ed.vault_password_input = Zeroizing::new("secret-1".to_owned());
+            ed.vault_password_dirty = true;
+        }
+        assert!(state.save_editor_profile(false).is_err());
+        assert!(state.pending_conflict.is_none());
+        assert_eq!(state.hosts()[0].draft.user.as_deref(), Some("deploy"));
+
+        // Restore writable vault path; retrying save must NOT trigger ExternalConflict.
+        fs::remove_dir(&paths.vault_path).expect("remove dir at vault path");
+        state
+            .save_editor_profile(false)
+            .expect("retry save succeeds without false conflict");
+        assert!(state.pending_conflict.is_none());
+
+        // Also verify delete_selected_profile syncs loaded_config even when vault.save() fails.
+        fs::remove_file(&paths.vault_path).expect("remove vault file");
+        fs::create_dir(&paths.vault_path).expect("create dir at vault path");
+        assert!(state.delete_selected_profile(false).is_err());
+        assert!(state.pending_conflict.is_none());
+        assert!(state.hosts().is_empty());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn submit_generate_key_clears_stale_vault_passphrase_on_unencrypted_overwrite() {
+        let (root, paths) = temp_test_paths("keygen-stale-passphrase");
+        let t0 = Instant::now();
+        let mut state =
+            AppState::with_keyring_and_now(paths.clone(), Box::new(MemoryKeyring::new()), t0);
+        state
+            .setup_vault("master-pass-123", "master-pass-123", false, t0)
+            .expect("setup");
+
+        state.generate_key_modal = GenerateKeyModalState {
+            open: true,
+            algorithm: KeyAlgorithm::Ed25519,
+            filename: "id_ed25519_overwrite".to_owned(),
+            comment: "test@connmgr".to_owned(),
+            passphrase: Zeroizing::new("key-secret".to_owned()),
+            save_passphrase_to_vault: true,
+            overwrite: false,
+            already_exists_warning: false,
+            error: None,
+        };
+        state.submit_generate_key().expect("initial keygen");
+        let key_path = paths.ssh_dir.join("id_ed25519_overwrite");
+        assert!(state.key_has_vault_passphrase(&key_path));
+
+        // Overwrite without passphrase -> stale vault passphrase must be removed.
+        state.generate_key_modal = GenerateKeyModalState {
+            open: true,
+            algorithm: KeyAlgorithm::Ed25519,
+            filename: "id_ed25519_overwrite".to_owned(),
+            comment: "test@connmgr".to_owned(),
+            passphrase: Zeroizing::new(String::new()),
+            save_passphrase_to_vault: true,
+            overwrite: true,
+            already_exists_warning: false,
+            error: None,
+        };
+        state.submit_generate_key().expect("unencrypted overwrite");
+        assert!(!state.key_has_vault_passphrase(&key_path));
+
+        // Store again, then overwrite WITH passphrase but save_passphrase_to_vault = false.
+        state.generate_key_modal = GenerateKeyModalState {
+            open: true,
+            algorithm: KeyAlgorithm::Ed25519,
+            filename: "id_ed25519_overwrite".to_owned(),
+            comment: "test@connmgr".to_owned(),
+            passphrase: Zeroizing::new("key-secret-2".to_owned()),
+            save_passphrase_to_vault: true,
+            overwrite: true,
+            already_exists_warning: false,
+            error: None,
+        };
+        state.submit_generate_key().expect("encrypted overwrite");
+        assert!(state.key_has_vault_passphrase(&key_path));
+
+        state.generate_key_modal = GenerateKeyModalState {
+            open: true,
+            algorithm: KeyAlgorithm::Ed25519,
+            filename: "id_ed25519_overwrite".to_owned(),
+            comment: "test@connmgr".to_owned(),
+            passphrase: Zeroizing::new("key-secret-3".to_owned()),
+            save_passphrase_to_vault: false,
+            overwrite: true,
+            already_exists_warning: false,
+            error: None,
+        };
+        state
+            .submit_generate_key()
+            .expect("overwrite without saving passphrase");
+        assert!(!state.key_has_vault_passphrase(&key_path));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn launch_ssh_config_path_omits_default_and_uses_custom_path() {
+        let (root, paths) = temp_test_paths("launch-ssh-config-path");
+        let t0 = Instant::now();
+        let mut state =
+            AppState::with_keyring_and_now(paths.clone(), Box::new(MemoryKeyring::new()), t0);
+        assert_eq!(state.launch_ssh_config_path(), None);
+
+        let custom = root.join("custom_ssh_config");
+        state.apply_ssh_config_path(Some(custom.clone()));
+        assert_eq!(state.launch_ssh_config_path(), Some(custom));
+
+        state.apply_ssh_config_path(None);
+        assert_eq!(state.launch_ssh_config_path(), None);
 
         let _ = fs::remove_dir_all(&root);
     }
