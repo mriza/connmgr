@@ -51,17 +51,6 @@ cargo build --release --workspace --locked
 
 > **Note:** Keep `connmgr-helper` (`connmgr-helper.exe` on Windows) in the same directory as `connmgr` so external terminal launching and `SSH_ASKPASS` work properly.
 
-## Release & CI/CD
-
-Pushing a version tag matching `v*` triggers the GitHub Actions workflow in [`.github/workflows/release.yml`](.github/workflows/release.yml):
-
-```bash
-git tag v0.1.0
-git push origin v0.1.0
-```
-
-The workflow builds release binaries for Linux (`x86_64`), Windows (`x86_64`, verified as GUI subsystem with no console window on startup), and macOS (`aarch64` & `x86_64`), packages them as `.tar.gz` / `.zip` archives alongside `README.md` and `SHA256SUMS.txt`, and publishes them on the GitHub Releases page.
-
 ## Future Work / Roadmap
 
 - **Additional Remote Protocols**: Extend connection profiles and launcher support beyond SSH to handle other protocols such as **VNC**, **RDP**, and similar remote desktop or remote access protocols.
