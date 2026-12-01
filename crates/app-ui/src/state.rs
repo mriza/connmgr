@@ -18,7 +18,7 @@ use ssh_config_core::{
 };
 use ssh_keys_core::{DiscoveredKey, GenerateKeyRequest, KeyAlgorithm, KeyError, SshKeyManager};
 use terminal_launcher::{
-    DetectedTerminal, LaunchError, TerminalConfig, TerminalLauncher, TerminalPreset,
+    DetectedTerminal, LaunchCommand, LaunchError, TerminalConfig, TerminalLauncher, TerminalPreset,
 };
 use vault_core::{KeyringBackend, OsKeyringBackend, VaultError, VaultSession, VaultStore};
 use zeroize::{Zeroize, Zeroizing};
@@ -323,6 +323,8 @@ pub struct SettingsModalState {
     pub error: Option<String>,
 }
 
+type TerminalSpawner = Box<dyn FnMut(&LaunchCommand) -> Result<(), LaunchError>>;
+
 /// Headless state controller for `connmgr`.
 pub struct AppState {
     pub paths: AppPaths,
@@ -364,6 +366,7 @@ pub struct AppState {
     prompt_rx: Receiver<InteractivePromptRequest>,
     pending_prompts: VecDeque<InteractivePromptRequest>,
     active_sessions: Vec<AskpassSessionHandle>,
+    terminal_spawner: TerminalSpawner,
 }
 
 impl AppState {
@@ -482,6 +485,7 @@ impl AppState {
             prompt_rx,
             pending_prompts: VecDeque::new(),
             active_sessions: Vec::new(),
+            terminal_spawner: Box::new(TerminalLauncher::spawn),
         };
 
         state.refresh_keys();
@@ -489,6 +493,14 @@ impl AppState {
             state.select_host(first_host.index);
         }
         state
+    }
+
+    #[cfg(test)]
+    pub fn set_terminal_spawner(
+        &mut self,
+        spawner: impl FnMut(&LaunchCommand) -> Result<(), LaunchError> + 'static,
+    ) {
+        self.terminal_spawner = Box::new(spawner);
     }
 
     pub fn t(&self, key: &str) -> String {
@@ -1716,6 +1728,7 @@ impl AppState {
             });
             msg
         })?;
+        let launch_helper_exe = TerminalLauncher::prepare_launch_helper_path(&helper_exe);
 
         let host_password = vault_alias.and_then(|alias| {
             self.vault_session
@@ -1745,7 +1758,7 @@ impl AppState {
 
         let cmd = TerminalLauncher::build_command(
             &self.settings.terminal,
-            &helper_exe,
+            &launch_helper_exe,
             &handle.session_id,
         )
         .map_err(|e| {
@@ -1758,7 +1771,7 @@ impl AppState {
             msg
         })?;
 
-        TerminalLauncher::spawn(&cmd).map_err(|e| {
+        (self.terminal_spawner)(&cmd).map_err(|e| {
             let msg = e.to_string();
             self.banner = Some(StatusBanner {
                 severity: StatusSeverity::Error,
@@ -2830,10 +2843,18 @@ mod tests {
 
     #[test]
     fn quick_connect_save_conflict_overwrite_saves_quick_connect_profile() {
+        use std::sync::{Arc, Mutex};
+
         let (root, paths) = temp_test_paths("quick-connect-conflict");
         let t0 = Instant::now();
         let mut state =
             AppState::with_keyring_and_now(paths.clone(), Box::new(MemoryKeyring::new()), t0);
+        let spawned = Arc::new(Mutex::new(Vec::<LaunchCommand>::new()));
+        let spawned_sink = Arc::clone(&spawned);
+        state.set_terminal_spawner(move |cmd| {
+            spawned_sink.lock().expect("lock").push(cmd.clone());
+            Ok(())
+        });
         state
             .setup_vault("master-pass-123", "master-pass-123", false, t0)
             .expect("setup");
@@ -2868,6 +2889,15 @@ mod tests {
         // NOT the unrelated editor edit ("unrelated-unsaved-edit").
         state.resolve_conflict_overwrite();
         assert!(state.pending_conflict.is_none());
+
+        let captured = spawned.lock().expect("lock");
+        assert_eq!(captured.len(), 1, "expected mocked terminal launch");
+        assert!(
+            captured[0].args.iter().any(|arg| arg == "--launch-ssh"),
+            "expected --launch-ssh in spawned args: {:?}",
+            captured[0].args
+        );
+        drop(captured);
 
         let hosts = state.hosts();
         assert_eq!(hosts.len(), 2);

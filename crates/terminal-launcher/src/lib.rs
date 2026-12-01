@@ -794,9 +794,19 @@ fn build_preset_command(
     let sid = session_id.to_owned();
 
     let args = match preset {
+        TerminalPreset::Konsole => {
+            // `--separate` forces a dedicated Konsole instance so custom env/working context are preserved
+            // instead of attaching to an existing daemon process.
+            vec![
+                "--separate".to_owned(),
+                "-e".to_owned(),
+                helper,
+                launch_flag,
+                sid,
+            ]
+        }
         TerminalPreset::Ghostty
         | TerminalPreset::Alacritty
-        | TerminalPreset::Konsole
         | TerminalPreset::Tilix
         | TerminalPreset::Xterm => vec!["-e".to_owned(), helper, launch_flag, sid],
         TerminalPreset::Kitty
@@ -850,6 +860,112 @@ fn build_preset_command(
     };
 
     LaunchCommand { program, args }
+}
+
+impl TerminalLauncher {
+    /// Returns a space-free helper executable path when `helper_exe` contains whitespace,
+    /// using a user-owned runtime symlink so terminals and `SSH_ASKPASS` do not word-split it.
+    pub fn prepare_launch_helper_path(helper_exe: &Path) -> PathBuf {
+        let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+        prepare_launch_helper_path_with_runtime(helper_exe, runtime_dir.as_deref())
+    }
+}
+
+fn prepare_launch_helper_path_with_runtime(
+    helper_exe: &Path,
+    runtime_dir: Option<&Path>,
+) -> PathBuf {
+    if !helper_exe
+        .to_string_lossy()
+        .chars()
+        .any(char::is_whitespace)
+    {
+        return helper_exe.to_path_buf();
+    }
+
+    #[cfg(unix)]
+    {
+        if let Some(link) = try_create_space_free_helper_symlink(helper_exe, runtime_dir) {
+            return link;
+        }
+    }
+
+    #[cfg(not(unix))]
+    let _ = runtime_dir;
+
+    helper_exe.to_path_buf()
+}
+
+#[cfg(unix)]
+fn try_create_space_free_helper_symlink(
+    helper_exe: &Path,
+    runtime_dir: Option<&Path>,
+) -> Option<PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
+
+    #[cfg(target_os = "linux")]
+    let uid = std::fs::metadata("/proc/self").ok().map(|m| m.uid());
+    #[cfg(not(target_os = "linux"))]
+    let uid: Option<u32> = None;
+
+    let is_secure_dir = |path: &Path| -> bool {
+        let Ok(meta) = std::fs::symlink_metadata(path) else {
+            return false;
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return false;
+        }
+        if (meta.permissions().mode() & 0o077) != 0 {
+            return false;
+        }
+        uid.is_none_or(|expected| meta.uid() == expected)
+    };
+
+    let base_dir = runtime_dir
+        .filter(|dir| {
+            dir.is_absolute()
+                && !dir.to_string_lossy().chars().any(char::is_whitespace)
+                && is_secure_dir(dir)
+        })
+        .map(|dir| dir.join("connmgr"))
+        .unwrap_or_else(|| match uid {
+            Some(u) => PathBuf::from(format!("/tmp/connmgr-{u}")),
+            None => PathBuf::from(format!("/tmp/connmgr-{}", std::process::id())),
+        });
+
+    let mut builder = std::fs::DirBuilder::new();
+    builder.mode(0o700);
+    let created_fresh = match builder.create(&base_dir) {
+        Ok(()) => true,
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => false,
+        Err(_) => return None,
+    };
+
+    let meta = std::fs::symlink_metadata(&base_dir).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_dir() || (meta.permissions().mode() & 0o077) != 0 {
+        return None;
+    }
+    if let Some(expected_uid) = uid {
+        if meta.uid() != expected_uid {
+            return None;
+        }
+    } else if !created_fresh {
+        return None;
+    }
+
+    let link_path = base_dir.join(helper_binary_name());
+    if link_path.to_string_lossy().chars().any(char::is_whitespace) {
+        return None;
+    }
+
+    if std::fs::read_link(&link_path).ok().as_deref() != Some(helper_exe) {
+        if std::fs::symlink_metadata(&link_path).is_ok() {
+            std::fs::remove_file(&link_path).ok()?;
+        }
+        symlink(helper_exe, &link_path).ok()?;
+    }
+
+    Some(link_path)
 }
 
 fn macos_applescript_args(app_body: &str, helper: String, sid: String) -> Vec<String> {
@@ -1129,6 +1245,7 @@ mod tests {
         assert_eq!(
             konsole.args,
             vec![
+                "--separate",
                 "-e",
                 "/opt/my apps/connmgr-helper",
                 "--launch-ssh",
@@ -1723,5 +1840,35 @@ mod tests {
             .map(|d| d.preset)
             .collect();
         assert_eq!(TerminalLauncher::detect_available(), live_installed);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prepare_launch_helper_path_creates_space_free_symlink_when_path_contains_spaces() {
+        let dir = TestDir::new("space helper");
+        let helper = dir.create_executable("with space/connmgr-helper");
+        let runtime_root = TestDir::new("space_free_runtime");
+        std::fs::set_permissions(
+            runtime_root.path(),
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        )
+        .expect("chmod 0700");
+
+        let prepared = prepare_launch_helper_path_with_runtime(&helper, Some(runtime_root.path()));
+        assert!(
+            !prepared.to_string_lossy().chars().any(char::is_whitespace),
+            "prepared helper path must not contain whitespace: {}",
+            prepared.display()
+        );
+        let canonical_prepared = std::fs::canonicalize(&prepared).expect("canonical prepared");
+        let canonical_helper = std::fs::canonicalize(&helper).expect("canonical helper");
+        assert_eq!(canonical_prepared, canonical_helper);
+
+        let no_space_dir = TestDir::new("no_space_helper");
+        let plain_helper = no_space_dir.create_executable("connmgr-helper");
+        assert_eq!(
+            prepare_launch_helper_path_with_runtime(&plain_helper, Some(runtime_root.path())),
+            plain_helper
+        );
     }
 }
