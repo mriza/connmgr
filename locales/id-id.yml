@@ -113,6 +113,8 @@ connections:
     custom_key_path: "Path Kustom"
     proxy_jump: "ProxyJump"
     proxy_jump_placeholder: "bastion-eu atau ops@jump.example.com:22"
+    proxy_command: "ProxyCommand"
+    proxy_command_placeholder: "ssh -W %h:%p bastion"
     local_forward: "LocalForward"
     local_forward_placeholder: "5432 127.0.0.1:5432"
     remote_forward: "RemoteForward"

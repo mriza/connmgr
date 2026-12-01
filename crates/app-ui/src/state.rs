@@ -19,7 +19,7 @@ use ssh_config_core::{
 use ssh_keys_core::{DiscoveredKey, GenerateKeyRequest, KeyAlgorithm, KeyError, SshKeyManager};
 use terminal_launcher::{LaunchError, TerminalConfig, TerminalLauncher};
 use vault_core::{KeyringBackend, OsKeyringBackend, VaultError, VaultSession, VaultStore};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::settings::{AppSettings, ThemeMode};
 
@@ -91,7 +91,7 @@ impl AppPaths {
 }
 
 /// Editable draft state for a single SSH `Host` profile.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct ProfileDraftForm {
     pub original_index: Option<usize>,
     pub original_alias: Option<String>,
@@ -101,7 +101,7 @@ pub struct ProfileDraftForm {
     pub port: String,
     pub identity_file: String,
     pub extra_identity_files: Vec<String>,
-    pub identities_only: bool,
+    pub identities_only: Option<bool>,
     pub proxy_jump: String,
     pub proxy_command: String,
     pub forward_agent: Option<bool>,
@@ -110,11 +110,12 @@ pub struct ProfileDraftForm {
     pub server_alive_count_max: String,
     pub connect_timeout: String,
     pub strict_host_key_checking: String,
+    pub strict_host_key_checking_index: Option<usize>,
     pub local_forwards: Vec<String>,
     pub remote_forwards: Vec<String>,
     pub dynamic_forwards: Vec<String>,
     pub custom_directives: Vec<(String, String)>,
-    pub vault_password_input: String,
+    pub vault_password_input: Zeroizing<String>,
     pub vault_password_dirty: bool,
     pub vault_password_clear: bool,
     pub vault_password_revealed: bool,
@@ -127,10 +128,12 @@ impl ProfileDraftForm {
         let d = &view.draft;
         let mut custom_directives = Vec::new();
         let mut strict_host_key_checking = String::new();
+        let mut strict_host_key_checking_index = None;
         for (k, v) in &d.custom_directives {
             if k.eq_ignore_ascii_case("StrictHostKeyChecking")
-                && strict_host_key_checking.is_empty()
+                && strict_host_key_checking_index.is_none()
             {
+                strict_host_key_checking_index = Some(custom_directives.len());
                 strict_host_key_checking = v.clone();
             } else {
                 custom_directives.push((k.clone(), v.clone()));
@@ -146,7 +149,7 @@ impl ProfileDraftForm {
             port: d.port.map(|p| p.to_string()).unwrap_or_default(),
             identity_file: d.identity_files.first().cloned().unwrap_or_default(),
             extra_identity_files: d.identity_files.iter().skip(1).cloned().collect(),
-            identities_only: d.identities_only.unwrap_or(false),
+            identities_only: d.identities_only,
             proxy_jump: d.proxy_jump.clone().unwrap_or_default(),
             proxy_command: d.proxy_command.clone().unwrap_or_default(),
             forward_agent: d.forward_agent,
@@ -161,6 +164,7 @@ impl ProfileDraftForm {
                 .unwrap_or_default(),
             connect_timeout: d.connect_timeout.map(|v| v.to_string()).unwrap_or_default(),
             strict_host_key_checking,
+            strict_host_key_checking_index,
             local_forwards: d
                 .local_forwards
                 .iter()
@@ -177,7 +181,7 @@ impl ProfileDraftForm {
                 .map(|r| r.bind_and_target.clone())
                 .collect(),
             custom_directives,
-            vault_password_input: String::new(),
+            vault_password_input: Zeroizing::new(String::new()),
             vault_password_dirty: false,
             vault_password_clear: false,
             vault_password_revealed: false,
@@ -200,13 +204,26 @@ impl ProfileDraftForm {
     }
 }
 
+/// Operation that triggered an external modification conflict.
+#[derive(Debug, Clone)]
+pub enum ConflictOperation {
+    EditorSave,
+    EditorDelete {
+        index: usize,
+    },
+    QuickConnectSave {
+        candidate: LoadedConfig,
+        saved_index: usize,
+        alias: String,
+    },
+}
+
 /// Pending external modification conflict awaiting user resolution.
 #[derive(Debug, Clone)]
 pub struct PendingConflict {
     pub config_path: PathBuf,
     pub disk_sha256: [u8; 32],
-    pub deleting_index: Option<usize>,
-    pub deleting_alias: Option<String>,
+    pub operation: ConflictOperation,
 }
 
 /// Action blocked by unsaved profile changes.
@@ -228,13 +245,13 @@ pub struct QuickConnectModalState {
 }
 
 /// Modal state for generating a new SSH key.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct GenerateKeyModalState {
     pub open: bool,
     pub algorithm: KeyAlgorithm,
     pub filename: String,
     pub comment: String,
-    pub passphrase: String,
+    pub passphrase: Zeroizing<String>,
     pub save_passphrase_to_vault: bool,
     pub overwrite: bool,
     pub already_exists_warning: bool,
@@ -248,7 +265,7 @@ impl Default for GenerateKeyModalState {
             algorithm: KeyAlgorithm::Ed25519,
             filename: String::new(),
             comment: String::new(),
-            passphrase: String::new(),
+            passphrase: Zeroizing::new(String::new()),
             save_passphrase_to_vault: true,
             overwrite: false,
             already_exists_warning: false,
@@ -258,12 +275,12 @@ impl Default for GenerateKeyModalState {
 }
 
 /// Modal state for storing a key passphrase in the vault.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct KeyPassphraseModalState {
     pub open: bool,
     pub key_name: String,
     pub key_path: PathBuf,
-    pub passphrase: String,
+    pub passphrase: Zeroizing<String>,
     pub error: Option<String>,
 }
 
@@ -284,7 +301,7 @@ pub struct DeleteKeyConfirmState {
 }
 
 /// Settings modal UI state.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct SettingsModalState {
     pub open: bool,
     pub custom_terminal_exe: String,
@@ -293,12 +310,12 @@ pub struct SettingsModalState {
     pub backups: Vec<BackupEntry>,
     pub pending_restore_backup: Option<BackupEntry>,
     pub show_change_password: bool,
-    pub change_pw_current: String,
-    pub change_pw_new: String,
-    pub change_pw_confirm: String,
+    pub change_pw_current: Zeroizing<String>,
+    pub change_pw_new: Zeroizing<String>,
+    pub change_pw_confirm: Zeroizing<String>,
     pub change_pw_error: Option<String>,
     pub show_keyring_password_prompt: bool,
-    pub keyring_confirm_password: String,
+    pub keyring_confirm_password: Zeroizing<String>,
     pub keyring_error: Option<String>,
     pub error: Option<String>,
 }
@@ -329,11 +346,11 @@ pub struct AppState {
     pub banner: Option<StatusBanner>,
     pub auth_error: Option<String>,
     pub auth_notice: Option<String>,
-    pub setup_password: String,
-    pub setup_confirm: String,
+    pub setup_password: Zeroizing<String>,
+    pub setup_confirm: Zeroizing<String>,
     pub setup_keyring_opt_in: bool,
-    pub unlock_password: String,
-    pub active_prompt_input: String,
+    pub unlock_password: Zeroizing<String>,
+    pub active_prompt_input: Zeroizing<String>,
     pub theme_dirty: bool,
     vault_session: Option<VaultSession>,
     auth_gate: Option<AuthGateState>,
@@ -446,11 +463,11 @@ impl AppState {
             banner: initial_banner,
             auth_error,
             auth_notice: None,
-            setup_password: String::new(),
-            setup_confirm: String::new(),
+            setup_password: Zeroizing::new(String::new()),
+            setup_confirm: Zeroizing::new(String::new()),
             setup_keyring_opt_in: false,
-            unlock_password: String::new(),
-            active_prompt_input: String::new(),
+            unlock_password: Zeroizing::new(String::new()),
+            active_prompt_input: Zeroizing::new(String::new()),
             theme_dirty: false,
             vault_session,
             auth_gate,
@@ -502,7 +519,17 @@ impl AppState {
     }
 
     pub fn record_activity_at(&mut self, now: Instant) {
-        self.last_activity = now;
+        if self.is_unlocked() {
+            self.last_activity = now;
+        }
+    }
+
+    /// Submits the setup form buffers without cloning plaintext passwords.
+    pub fn submit_setup_form(&mut self, now: Instant) -> Result<(), String> {
+        let password = SecretString::from(self.setup_password.as_str());
+        let confirm = SecretString::from(self.setup_confirm.as_str());
+        let use_keyring = self.setup_keyring_opt_in;
+        self.setup_vault_secrets(&password, &confirm, use_keyring, now)
     }
 
     /// Creates the initial vault and unlocks it.
@@ -513,26 +540,37 @@ impl AppState {
         use_keyring: bool,
         now: Instant,
     ) -> Result<(), String> {
-        if password.chars().count() < 8 {
+        let password_secret = SecretString::from(password);
+        let confirm_secret = SecretString::from(confirm);
+        self.setup_vault_secrets(&password_secret, &confirm_secret, use_keyring, now)
+    }
+
+    fn setup_vault_secrets(
+        &mut self,
+        password: &SecretString,
+        confirm: &SecretString,
+        use_keyring: bool,
+        now: Instant,
+    ) -> Result<(), String> {
+        if password.expose_secret().chars().count() < 8 {
             let msg = self.t("auth.setup.weak_error");
             self.auth_error = Some(msg.clone());
             return Err(msg);
         }
-        if password != confirm {
+        if password.expose_secret() != confirm.expose_secret() {
             let msg = self.t("auth.setup.mismatch_error");
             self.auth_error = Some(msg.clone());
             return Err(msg);
         }
 
-        let secret = SecretString::from(password);
-        let session = VaultStore::initialize(&self.paths.vault_path, &secret).map_err(|e| {
+        let session = VaultStore::initialize(&self.paths.vault_path, password).map_err(|e| {
             let msg = e.to_string();
             self.auth_error = Some(msg.clone());
             msg
         })?;
 
         if use_keyring {
-            match VaultStore::store_in_keyring(self.keyring.as_ref(), &secret) {
+            match VaultStore::store_in_keyring(self.keyring.as_ref(), password) {
                 Ok(()) => {
                     self.settings.use_os_keyring = true;
                     let _ = self.save_settings();
@@ -559,10 +597,20 @@ impl AppState {
         Ok(())
     }
 
+    /// Submits the unlock form buffer without cloning plaintext passwords.
+    pub fn submit_unlock_form(&mut self, now: Instant) -> Result<(), String> {
+        let secret = SecretString::from(self.unlock_password.as_str());
+        self.unlock_vault_secret(&secret, now)
+    }
+
     /// Unlocks an existing vault using a master password.
     pub fn unlock_vault(&mut self, password: &str, now: Instant) -> Result<(), String> {
         let secret = SecretString::from(password);
-        match VaultStore::unlock(&self.paths.vault_path, &secret) {
+        self.unlock_vault_secret(&secret, now)
+    }
+
+    fn unlock_vault_secret(&mut self, secret: &SecretString, now: Instant) -> Result<(), String> {
+        match VaultStore::unlock(&self.paths.vault_path, secret) {
             Ok(session) => {
                 self.vault_session = Some(session);
                 self.auth_gate = None;
@@ -623,6 +671,29 @@ impl AppState {
         self.check_autolock_at(Instant::now())
     }
 
+    /// Processes per-frame inactivity checks, input activity, IPC polling, and shortcuts in strict order.
+    pub fn process_frame_tick(
+        &mut self,
+        had_input: bool,
+        focus_search: bool,
+        save_shortcut: bool,
+        now: Instant,
+    ) {
+        self.check_autolock_at(now);
+        if self.is_unlocked() && had_input {
+            self.record_activity_at(now);
+        }
+        self.poll_ipc();
+        if self.is_unlocked() {
+            if focus_search {
+                self.focus_search_requested = true;
+            }
+            if save_shortcut && self.active_tab == ActiveTab::Connections && self.editor.is_some() {
+                let _ = self.save_editor_profile(false);
+            }
+        }
+    }
+
     /// Checks inactivity auto-lock against a supplied clock `now`.
     pub fn check_autolock_at(&mut self, now: Instant) -> bool {
         if !self.is_unlocked() || self.settings.vault_autolock_minutes == 0 {
@@ -647,6 +718,13 @@ impl AppState {
         });
         self.auth_notice = Some(notice);
         self.auth_error = None;
+        while let Some(req) = self.pending_prompts.pop_front() {
+            let _ = req.reply_tx.send(InteractivePromptResponse::Cancel);
+        }
+        while let Ok(req) = self.prompt_rx.try_recv() {
+            let _ = req.reply_tx.send(InteractivePromptResponse::Cancel);
+        }
+        self.active_sessions.clear();
         self.clear_sensitive_ui_buffers();
     }
 
@@ -922,7 +1000,8 @@ impl AppState {
                 .as_ref()
                 .and_then(|v| v.get_host_password(alias))
         {
-            editor.vault_password_input = pw.expose_secret().to_owned();
+            editor.vault_password_input.zeroize();
+            editor.vault_password_input.push_str(pw.expose_secret());
         }
         editor.vault_password_revealed = true;
     }
@@ -1055,10 +1134,16 @@ impl AppState {
             .collect();
         let strict_trimmed = form.strict_host_key_checking.trim();
         if !strict_trimmed.is_empty() {
-            custom_directives.push((
+            let entry = (
                 "StrictHostKeyChecking".to_owned(),
                 strict_trimmed.to_owned(),
-            ));
+            );
+            if let Some(idx) = form.strict_host_key_checking_index {
+                let insert_at = idx.min(custom_directives.len());
+                custom_directives.insert(insert_at, entry);
+            } else {
+                custom_directives.push(entry);
+            }
         }
 
         let draft = HostDraft {
@@ -1067,7 +1152,7 @@ impl AppState {
             user: opt_trimmed(&form.user),
             port,
             identity_files,
-            identities_only: form.identities_only.then_some(true),
+            identities_only: form.identities_only,
             proxy_jump: opt_trimmed(&form.proxy_jump),
             proxy_command: opt_trimmed(&form.proxy_command),
             forward_agent: form.forward_agent,
@@ -1160,9 +1245,9 @@ impl AppState {
 
     /// Saves the active editor profile to `~/.ssh/config` and migrates/saves its vault password.
     pub fn save_editor_profile(&mut self, force_overwrite: bool) -> Result<(), String> {
-        let Some(form) = self.editor.clone() else {
+        if self.editor.is_none() {
             return Ok(());
-        };
+        }
         if self.vault_session.is_none() {
             let msg = self.t("errors.vault_locked.body");
             self.banner = Some(StatusBanner {
@@ -1173,19 +1258,31 @@ impl AppState {
             return Err(msg);
         }
 
-        let draft = match self.build_draft_from_form(&form, true) {
-            Ok(d) => d,
-            Err(errs) => {
-                self.editor_validation_errors = errs.clone();
-                return Err(errs.join("; "));
-            }
+        let (draft, original_index, original_alias, vault_pw_dirty, vault_pw_clear) = {
+            let Some(form) = self.editor.as_ref() else {
+                return Ok(());
+            };
+            let draft = match self.build_draft_from_form(form, true) {
+                Ok(d) => d,
+                Err(errs) => {
+                    self.editor_validation_errors = errs.clone();
+                    return Err(errs.join("; "));
+                }
+            };
+            (
+                draft,
+                form.original_index,
+                form.original_alias.clone(),
+                form.vault_password_dirty,
+                form.vault_password_clear,
+            )
         };
         self.editor_validation_errors.clear();
 
         let mut candidate = self.loaded_config.clone();
         let saved_index = candidate
             .doc
-            .upsert_host(form.original_index, &draft)
+            .upsert_host(original_index, &draft)
             .map_err(|errs| {
                 let msgs: Vec<String> = errs
                     .iter()
@@ -1199,17 +1296,21 @@ impl AppState {
             Ok(SaveOutcome::Saved { .. }) => {
                 let new_alias = draft.patterns.first().cloned().unwrap_or_default();
                 let mut vault_changed = false;
+                let entered_pw_is_empty = self
+                    .editor
+                    .as_ref()
+                    .is_none_or(|e| e.vault_password_input.is_empty());
                 if let Some(vault) = self.vault_session.as_mut() {
-                    if let Some(old_alias) = form.original_alias.as_deref()
+                    if let Some(old_alias) = original_alias.as_deref()
                         && old_alias != new_alias
-                        && !form.vault_password_clear
+                        && !vault_pw_clear
                         && vault.rename_host(old_alias, &new_alias)
                     {
                         vault_changed = true;
                     }
 
-                    if form.vault_password_clear {
-                        if let Some(old_alias) = form.original_alias.as_deref()
+                    if vault_pw_clear {
+                        if let Some(old_alias) = original_alias.as_deref()
                             && vault.remove_host_password(old_alias)
                         {
                             vault_changed = true;
@@ -1217,14 +1318,16 @@ impl AppState {
                         if vault.remove_host_password(&new_alias) {
                             vault_changed = true;
                         }
-                    } else if form.vault_password_dirty && !form.vault_password_input.is_empty() {
-                        vault.set_host_password(
-                            &new_alias,
-                            SecretString::from(form.vault_password_input.as_str()),
-                        );
-                        vault_changed = true;
-                    } else if form.vault_password_dirty
-                        && form.vault_password_input.is_empty()
+                    } else if vault_pw_dirty && !entered_pw_is_empty {
+                        if let Some(ed) = self.editor.as_ref() {
+                            vault.set_host_password(
+                                &new_alias,
+                                SecretString::from(ed.vault_password_input.as_str()),
+                            );
+                            vault_changed = true;
+                        }
+                    } else if vault_pw_dirty
+                        && entered_pw_is_empty
                         && vault.remove_host_password(&new_alias)
                     {
                         vault_changed = true;
@@ -1256,8 +1359,7 @@ impl AppState {
                 self.pending_conflict = Some(PendingConflict {
                     config_path: candidate.path,
                     disk_sha256,
-                    deleting_index: None,
-                    deleting_alias: None,
+                    operation: ConflictOperation::EditorSave,
                 });
                 Ok(())
             }
@@ -1328,8 +1430,7 @@ impl AppState {
                 self.pending_conflict = Some(PendingConflict {
                     config_path: candidate.path,
                     disk_sha256,
-                    deleting_index: Some(index),
-                    deleting_alias: Some(alias),
+                    operation: ConflictOperation::EditorDelete { index },
                 });
                 Ok(())
             }
@@ -1356,11 +1457,38 @@ impl AppState {
         let Some(conflict) = self.pending_conflict.take() else {
             return;
         };
-        if let Some(del_idx) = conflict.deleting_index {
-            self.selected_host_index = Some(del_idx);
-            let _ = self.delete_selected_profile(true);
-        } else {
-            let _ = self.save_editor_profile(true);
+        match conflict.operation {
+            ConflictOperation::EditorSave => {
+                let _ = self.save_editor_profile(true);
+            }
+            ConflictOperation::EditorDelete { index } => {
+                self.selected_host_index = Some(index);
+                let _ = self.delete_selected_profile(true);
+            }
+            ConflictOperation::QuickConnectSave {
+                mut candidate,
+                saved_index,
+                alias,
+            } => match SshConfigStore::save_atomic(&mut candidate, true) {
+                Ok(SaveOutcome::Saved { .. }) => {
+                    self.loaded_config = candidate;
+                    self.refresh_keys();
+                    self.select_host(saved_index);
+                    self.quick_connect.target.clear();
+                    let _ = self.launch_ssh_target(&alias, Some(&alias), &[]);
+                }
+                Ok(SaveOutcome::ExternalConflict { .. }) => {}
+                Err(err) => {
+                    let err_str = err.to_string();
+                    self.banner = Some(StatusBanner {
+                        severity: StatusSeverity::Error,
+                        title: self.t("errors.config_write_failed.title"),
+                        body: Some(
+                            self.t_args("errors.config_write_failed.body", &[("error", &err_str)]),
+                        ),
+                    });
+                }
+            },
         }
     }
 
@@ -1480,10 +1608,13 @@ impl AppState {
                 }
                 Ok(SaveOutcome::ExternalConflict { disk_sha256 }) => {
                     self.pending_conflict = Some(PendingConflict {
-                        config_path: candidate.path,
+                        config_path: candidate.path.clone(),
                         disk_sha256,
-                        deleting_index: None,
-                        deleting_alias: None,
+                        operation: ConflictOperation::QuickConnectSave {
+                            candidate,
+                            saved_index: idx,
+                            alias,
+                        },
                     });
                     self.quick_connect.open = false;
                     return Ok(());
@@ -1977,9 +2108,18 @@ impl AppState {
         }
     }
 
+    pub fn enable_os_keyring_from_input(&mut self) -> Result<(), String> {
+        let secret = SecretString::from(self.settings_modal.keyring_confirm_password.as_str());
+        self.enable_os_keyring_secret(&secret)
+    }
+
     pub fn enable_os_keyring_with_password(&mut self, password: &str) -> Result<(), String> {
         let secret = SecretString::from(password);
-        match VaultStore::unlock(&self.paths.vault_path, &secret) {
+        self.enable_os_keyring_secret(&secret)
+    }
+
+    fn enable_os_keyring_secret(&mut self, secret: &SecretString) -> Result<(), String> {
+        match VaultStore::unlock(&self.paths.vault_path, secret) {
             Ok(_) => {}
             Err(VaultError::WrongPassword) => {
                 let msg = self.t("auth.unlock.wrong_password");
@@ -1993,7 +2133,7 @@ impl AppState {
             }
         }
 
-        VaultStore::store_in_keyring(self.keyring.as_ref(), &secret).map_err(|e| {
+        VaultStore::store_in_keyring(self.keyring.as_ref(), secret).map_err(|e| {
             let msg = e.to_string();
             self.settings_modal.keyring_error = Some(msg.clone());
             msg
@@ -2006,26 +2146,24 @@ impl AppState {
     }
 
     pub fn submit_change_master_password(&mut self) -> Result<(), String> {
-        let current = self.settings_modal.change_pw_current.clone();
-        let next = self.settings_modal.change_pw_new.clone();
-        let confirm = self.settings_modal.change_pw_confirm.clone();
-
-        if next.chars().count() < 8 {
+        if self.settings_modal.change_pw_new.chars().count() < 8 {
             let msg = self.t("auth.setup.weak_error");
             self.settings_modal.change_pw_error = Some(msg.clone());
             return Err(msg);
         }
-        if next != confirm {
+        if *self.settings_modal.change_pw_new != *self.settings_modal.change_pw_confirm {
             let msg = self.t("auth.setup.mismatch_error");
             self.settings_modal.change_pw_error = Some(msg.clone());
             return Err(msg);
         }
 
+        let current_secret = SecretString::from(self.settings_modal.change_pw_current.as_str());
+        let next_secret = SecretString::from(self.settings_modal.change_pw_new.as_str());
+
         let Some(vault) = self.vault_session.as_mut() else {
             return Err(self.t("errors.vault_locked.body"));
         };
-        let next_secret = SecretString::from(next.as_str());
-        let res = vault.change_master_password(&SecretString::from(current.as_str()), &next_secret);
+        let res = vault.change_master_password(&current_secret, &next_secret);
         match res {
             Ok(()) => {
                 if self.settings.use_os_keyring {
@@ -2333,7 +2471,7 @@ mod tests {
             editor.patterns_text = "prod-web".to_owned();
             editor.hostname = "10.0.1.10".to_owned();
             editor.user = "ubuntu".to_owned();
-            editor.vault_password_input = "host-secret-pw".to_owned();
+            editor.vault_password_input = Zeroizing::new("host-secret-pw".to_owned());
             editor.vault_password_dirty = true;
         }
         state.save_editor_profile(false).expect("initial save");
@@ -2416,7 +2554,7 @@ mod tests {
             other => panic!("expected Confirm(true), got {other:?}"),
         }
 
-        state.active_prompt_input = "my-ssh-pw".to_owned();
+        state.active_prompt_input = Zeroizing::new("my-ssh-pw".to_owned());
         assert!(state.submit_active_prompt(true));
         match rx2.recv().expect("password response") {
             InteractivePromptResponse::Answer(secret) => {
@@ -2503,6 +2641,168 @@ mod tests {
         let saved_hosts = state2.hosts();
         assert_eq!(saved_hosts.len(), 1);
         assert_eq!(saved_hosts[0].draft.user.as_deref(), Some("admin"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn dirty_check_preserves_strict_host_key_order_identities_only_no_and_proxy_command() {
+        let (root, paths) = temp_test_paths("dirty-check-preservation");
+        fs::write(
+            &paths.default_ssh_config_path,
+            "Host app1\n  HostName 10.0.0.1\n  IdentitiesOnly no\n  StrictHostKeyChecking ask\n  ControlMaster auto\n  ProxyCommand ssh -W %h:%p bastion\n",
+        )
+        .expect("write initial ssh config");
+
+        let t0 = Instant::now();
+        let mut state =
+            AppState::with_keyring_and_now(paths.clone(), Box::new(MemoryKeyring::new()), t0);
+        state
+            .setup_vault("master-pass-123", "master-pass-123", false, t0)
+            .expect("setup");
+
+        state.select_host(0);
+        assert!(
+            !state.is_editor_dirty(),
+            "selecting host with StrictHostKeyChecking before ControlMaster and IdentitiesOnly no must not report dirty"
+        );
+        assert_eq!(
+            state.editor.as_ref().expect("editor").proxy_command,
+            "ssh -W %h:%p bastion"
+        );
+        assert_eq!(
+            state.editor.as_ref().expect("editor").identities_only,
+            Some(false)
+        );
+
+        // Update User and ProxyCommand, then save; IdentitiesOnly no and custom directive order stay intact.
+        {
+            let ed = state.editor.as_mut().expect("editor");
+            ed.user = "ops".to_owned();
+            ed.proxy_command = "nc -X connect -x 127.0.0.1:8080 %h %p".to_owned();
+        }
+        assert!(state.is_editor_dirty());
+        state.save_editor_profile(false).expect("save");
+        assert!(!state.is_editor_dirty());
+
+        let saved = &state.hosts()[0];
+        assert_eq!(saved.draft.identities_only, Some(false));
+        assert_eq!(
+            saved.draft.proxy_command.as_deref(),
+            Some("nc -X connect -x 127.0.0.1:8080 %h %p")
+        );
+        assert_eq!(
+            saved.draft.custom_directives,
+            vec![
+                ("StrictHostKeyChecking".to_owned(), "ask".to_owned()),
+                ("ControlMaster".to_owned(), "auto".to_owned()),
+            ]
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn post_timeout_wake_input_does_not_bypass_autolock_and_lock_cancels_pending_prompts() {
+        let (root, paths) = temp_test_paths("autolock-wake-and-prompts");
+        let t0 = Instant::now();
+        let mut state =
+            AppState::with_keyring_and_now(paths.clone(), Box::new(MemoryKeyring::new()), t0);
+        state
+            .setup_vault("master-pass-123", "master-pass-123", false, t0)
+            .expect("setup");
+
+        state.start_new_profile();
+        if let Some(ed) = &mut state.editor {
+            ed.patterns_text = "wake-test".to_owned();
+            ed.hostname = "10.0.0.8".to_owned();
+        }
+
+        let (tx, rx) = mpsc::sync_channel(1);
+        state.push_prompt(InteractivePromptRequest {
+            kind: InteractivePromptKind::Password,
+            prompt_text: "Password:".to_owned(),
+            reply_tx: tx,
+        });
+
+        // Past 15m timeout, user presses Ctrl+S (had_input=true, save_shortcut=true).
+        // Auto-lock MUST trigger first, cancel pending prompts, and block the Ctrl+S save.
+        let past_timeout = t0 + Duration::from_secs(16 * 60);
+        state.process_frame_tick(true, false, true, past_timeout);
+
+        assert_eq!(state.auth_gate(), Some(AuthGateState::Locked));
+        assert!(!state.is_unlocked());
+        assert!(
+            state.hosts().is_empty(),
+            "Ctrl+S past timeout must not save"
+        );
+        assert!(state.active_prompt().is_none());
+        match rx.recv().expect("prompt cancelled on lock") {
+            InteractivePromptResponse::Cancel => {}
+            other => panic!("expected Cancel, got {other:?}"),
+        }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn quick_connect_save_conflict_overwrite_saves_quick_connect_profile() {
+        let (root, paths) = temp_test_paths("quick-connect-conflict");
+        let t0 = Instant::now();
+        let mut state =
+            AppState::with_keyring_and_now(paths.clone(), Box::new(MemoryKeyring::new()), t0);
+        state
+            .setup_vault("master-pass-123", "master-pass-123", false, t0)
+            .expect("setup");
+
+        // Save an existing profile first, then leave unrelated unsaved edits in editor.
+        state.start_new_profile();
+        if let Some(ed) = &mut state.editor {
+            ed.patterns_text = "existing".to_owned();
+            ed.hostname = "10.0.0.1".to_owned();
+        }
+        state.save_editor_profile(false).expect("save existing");
+        if let Some(ed) = &mut state.editor {
+            ed.user = "unrelated-unsaved-edit".to_owned();
+        }
+
+        // Externally modify disk, then trigger Quick Connect with save_as_profile = true.
+        fs::write(
+            &paths.default_ssh_config_path,
+            "Host existing\n  HostName 10.0.0.1\n# external edit\n",
+        )
+        .expect("external modify");
+
+        state.quick_connect.open = true;
+        state.quick_connect.target = "ops@10.2.3.4:2222".to_owned();
+        state.quick_connect.save_as_profile = true;
+        state
+            .submit_quick_connect()
+            .expect("quick connect conflict returns Ok with pending conflict");
+        assert!(state.pending_conflict.is_some());
+
+        // Resolving conflict with Overwrite must commit the Quick Connect profile (10.2.3.4),
+        // NOT the unrelated editor edit ("unrelated-unsaved-edit").
+        state.resolve_conflict_overwrite();
+        assert!(state.pending_conflict.is_none());
+
+        let hosts = state.hosts();
+        assert_eq!(hosts.len(), 2);
+        let qc = hosts
+            .iter()
+            .find(|h| h.draft.hostname.as_deref() == Some("10.2.3.4"))
+            .expect("quick connect profile saved");
+        assert_eq!(qc.draft.user.as_deref(), Some("ops"));
+        assert_eq!(qc.draft.port, Some(2222));
+
+        let existing = hosts
+            .iter()
+            .find(|h| h.primary_alias == "existing")
+            .expect("existing profile present");
+        assert!(
+            existing.draft.user.is_none(),
+            "unrelated editor change must not have been written"
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

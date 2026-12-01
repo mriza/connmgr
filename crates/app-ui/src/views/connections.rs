@@ -137,7 +137,13 @@ fn render_detail(ui: &mut egui::Ui, theme: &AntTheme, state: &mut AppState) {
     egui::CentralPanel::default()
         .frame(theme.detail_scroll_frame())
         .show(ui, |ui| {
-            let Some(editor_snapshot) = state.editor.clone() else {
+            let Some((is_existing, is_wildcard, alias)) = state.editor.as_ref().map(|e| {
+                (
+                    e.original_index.is_some(),
+                    e.is_wildcard(),
+                    e.primary_alias(),
+                )
+            }) else {
                 let title = state.t("connections.empty_detail.title");
                 let subtitle = state.t("connections.empty_detail.subtitle");
                 let new_label = state.t("connections.sidebar.new_profile");
@@ -150,9 +156,6 @@ fn render_detail(ui: &mut egui::Ui, theme: &AntTheme, state: &mut AppState) {
             };
 
             let is_dirty = state.is_editor_dirty();
-            let is_existing = editor_snapshot.original_index.is_some();
-            let is_wildcard = editor_snapshot.is_wildcard();
-            let alias = editor_snapshot.primary_alias();
 
             let heading_text = if alias.is_empty() {
                 state.t("connections.sidebar.new_profile")
@@ -330,6 +333,9 @@ fn render_basic_tab(ui: &mut egui::Ui, theme: &AntTheme, state: &mut AppState) {
     let id_none = state.t("connections.form.identity_file_none");
     let id_custom = state.t("connections.form.custom_key_path");
     let id_only_label = state.t("connections.form.identities_only");
+    let unset_label = state.t("connections.form.option_unset");
+    let yes_label = state.t("common.yes");
+    let no_label = state.t("common.no");
     let pw_label = state.t("connections.form.vault_password");
     let pw_ph = state.t("connections.form.vault_password_placeholder");
     let pw_badge = state.t("connections.form.password_saved_badge");
@@ -465,13 +471,21 @@ fn render_basic_tab(ui: &mut egui::Ui, theme: &AntTheme, state: &mut AppState) {
             }
         });
 
-        ant_switch(
-            ui,
-            theme,
-            &mut form.identities_only,
-            Some(&id_only_label),
-            false,
-        );
+        let bool_options = [
+            (None, unset_label.as_str()),
+            (Some(true), yes_label.as_str()),
+            (Some(false), no_label.as_str()),
+        ];
+        ant_form_item(ui, theme, AntFormItemOptions::new(&id_only_label), |ui| {
+            ant_select(
+                ui,
+                theme,
+                "connmgr_identities_only_select",
+                &mut form.identities_only,
+                &bool_options,
+                AntSelectOptions::default(),
+            );
+        });
         ui.add_space(theme.space_sm());
 
         ant_form_item(ui, theme, AntFormItemOptions::new(&pw_label), |ui| {
@@ -541,6 +555,8 @@ fn render_basic_tab(ui: &mut egui::Ui, theme: &AntTheme, state: &mut AppState) {
 fn render_network_tab(ui: &mut egui::Ui, theme: &AntTheme, state: &mut AppState) {
     let proxy_label = state.t("connections.form.proxy_jump");
     let proxy_ph = state.t("connections.form.proxy_jump_placeholder");
+    let proxy_cmd_label = state.t("connections.form.proxy_command");
+    let proxy_cmd_ph = state.t("connections.form.proxy_command_placeholder");
     let fwd_agent_label = state.t("connections.form.forward_agent");
     let comp_label = state.t("connections.form.compression");
     let sai_label = state.t("connections.form.server_alive_interval");
@@ -570,6 +586,18 @@ fn render_network_tab(ui: &mut egui::Ui, theme: &AntTheme, state: &mut AppState)
             &mut form.proxy_jump,
             AntInputOptions::default()
                 .placeholder(&proxy_ph)
+                .monospace(true)
+                .desired_width(ui.available_width()),
+        );
+    });
+
+    ant_form_item(ui, theme, AntFormItemOptions::new(&proxy_cmd_label), |ui| {
+        ant_input(
+            ui,
+            theme,
+            &mut form.proxy_command,
+            AntInputOptions::default()
+                .placeholder(&proxy_cmd_ph)
                 .monospace(true)
                 .desired_width(ui.available_width()),
         );

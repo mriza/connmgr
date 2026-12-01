@@ -460,8 +460,7 @@ pub fn render(ctx: &egui::Context, theme: &AntTheme, state: &mut AppState) {
         state.disable_os_keyring();
     }
     if submit_keyring_enable {
-        let pw = state.settings_modal.keyring_confirm_password.clone();
-        let _ = state.enable_os_keyring_with_password(&pw);
+        let _ = state.enable_os_keyring_from_input();
     }
     if submit_change_pw {
         let _ = state.submit_change_master_password();

@@ -123,10 +123,7 @@ fn render_setup_card(ui: &mut egui::Ui, theme: &AntTheme, state: &mut AppState) 
             .clicked();
 
             if submit_clicked || enter_submit {
-                let pw = state.setup_password.clone();
-                let confirm = state.setup_confirm.clone();
-                let keyring = state.setup_keyring_opt_in;
-                let _ = state.setup_vault(&pw, &confirm, keyring, Instant::now());
+                let _ = state.submit_setup_form(Instant::now());
             }
         },
     );
@@ -197,8 +194,7 @@ fn render_unlock_card(ui: &mut egui::Ui, theme: &AntTheme, state: &mut AppState)
             .clicked();
 
             if submit_clicked || enter_submit {
-                let pw = state.unlock_password.clone();
-                let _ = state.unlock_vault(&pw, Instant::now());
+                let _ = state.submit_unlock_form(Instant::now());
             }
 
             if state.settings.use_os_keyring {

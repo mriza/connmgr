@@ -51,7 +51,7 @@ mod tests {
     use ssh_keys_core::{GenerateKeyRequest, KeyAlgorithm, SshKeyManager};
 
     use crate::settings::ThemeMode;
-    use crate::state::{ActiveTab, AppPaths, AppState, AuthGateState};
+    use crate::state::{ActiveTab, AppPaths, AppState, AuthGateState, ProfileEditorTab};
     use crate::theme::AntTheme;
     use crate::views;
 
@@ -119,6 +119,7 @@ mod tests {
         if let Some(ed) = &mut state.editor {
             ed.patterns_text = "bastion".to_owned();
             ed.hostname = "10.0.0.1".to_owned();
+            ed.proxy_command = "ssh -W %h:%p jump".to_owned();
         }
         state.save_editor_profile(false).expect("save profile");
 
@@ -130,9 +131,20 @@ mod tests {
         });
 
         let dark_theme = AntTheme::apply(&ctx, ThemeMode::Dark);
+        state.editor_tab = ProfileEditorTab::Network;
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             views::render_app(ui, &dark_theme, &mut state);
         });
+        let has_proxy_cmd = out.shapes.iter().any(|cs| {
+            matches!(
+                &cs.shape,
+                egui::Shape::Text(t) if t.galley.text().contains("ProxyCommand")
+            )
+        });
+        assert!(
+            has_proxy_cmd,
+            "Network tab should render ProxyCommand label"
+        );
         out.textures_delta.clear();
 
         // 4. SSH Keys workspace + Settings modal

@@ -335,7 +335,7 @@ fn render_workspace(ui: &mut egui::Ui, theme: &AntTheme, state: &mut AppState) {
                     open: true,
                     key_name: name,
                     key_path: path,
-                    passphrase: String::new(),
+                    passphrase: zeroize::Zeroizing::new(String::new()),
                     error: None,
                 };
             }
