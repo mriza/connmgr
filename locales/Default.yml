@@ -108,6 +108,9 @@ connections:
     hide: "Hide"
     clear_password: "Clear"
     password_saved_badge: "Stored in Vault"
+    wildcard_badge: "Wildcard Pattern"
+    wildcard_connect_hint: "Wildcard Host blocks cannot be connected directly."
+    custom_key_path: "Custom Path"
     proxy_jump: "ProxyJump"
     proxy_jump_placeholder: "bastion-eu or ops@jump.example.com:22"
     local_forward: "LocalForward"
@@ -120,7 +123,10 @@ connections:
     compression: "Compression"
     server_alive_interval: "ServerAliveInterval (seconds)"
     server_alive_count_max: "ServerAliveCountMax"
+    connect_timeout: "ConnectTimeout (seconds)"
     strict_host_key_checking: "StrictHostKeyChecking"
+    option_unset: "Default (Unset)"
+    add_forward: "Add Rule"
     custom_directives: "Additional SSH Directives"
     custom_key_placeholder: "Directive (e.g. RequestTTY)"
     custom_value_placeholder: "Value (e.g. yes)"
@@ -137,6 +143,9 @@ connections:
     delete: "Delete"
     copy_ssh_command: "Copy ssh command"
     saved_toast: "Saved profile \"{alias}\"."
+    discarded_toast: "Discarded unsaved changes."
+    deleted_toast: "Deleted profile \"{alias}\"."
+    ssh_command_copied: "Copied ssh command to clipboard."
   unsaved:
     title: "Unsaved Changes"
     body: "Profile \"{alias}\" has unsaved changes. What would you like to do?"
@@ -186,6 +195,7 @@ ssh_keys:
     clear_passphrase: "Remove Stored Passphrase"
     copied_toast: "Public key copied to clipboard."
     perms_fixed_toast: "Restricted permissions applied to \"{name}\"."
+    delete_success_toast: "Deleted SSH key \"{name}\"."
   generate:
     title: "Generate SSH Key"
     algorithm_label: "Algorithm"
@@ -203,6 +213,9 @@ ssh_keys:
   public_key_modal:
     title: "Public Key — {name}"
     copy_button: "Copy to Clipboard"
+  passphrase_modal:
+    title: "Store Key Passphrase — {name}"
+    saved_toast: "Passphrase saved to vault for \"{name}\"."
 
 confirm:
   delete_profile:
@@ -245,16 +258,19 @@ settings:
     autolock_never: "Never"
     os_keyring_label: "Enable OS Keyring auto-unlock"
     os_keyring_help: "Stores the vault master key in your OS secret service (opt-in)."
+    keyring_unlock_prompt: "Enter your master password to save it in the OS Keyring."
     change_password_button: "Change Master Password"
   config:
     heading: "SSH Config & Backups"
     ssh_config_path_label: "SSH Config Path"
     ssh_config_path_placeholder: "~/.ssh/config"
+    apply_path: "Apply"
     reset_default_path: "Use Default"
     backups_heading: "Recent Config Backups"
     backups_empty: "No automatic backups created yet."
     restore_backup: "Restore"
     restore_confirm: "Restore backup \"{name}\"? Your current config will be backed up first."
+    backup_restored_toast: "Restored backup \"{name}\"."
 
 prompts:
   title: "SSH Interactive Prompt"

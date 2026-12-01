@@ -108,6 +108,9 @@ connections:
     hide: "Sembunyikan"
     clear_password: "Hapus"
     password_saved_badge: "Tersimpan di Brankas"
+    wildcard_badge: "Pola Wildcard"
+    wildcard_connect_hint: "Blok Host wildcard tidak dapat dihubungkan langsung."
+    custom_key_path: "Path Kustom"
     proxy_jump: "ProxyJump"
     proxy_jump_placeholder: "bastion-eu atau ops@jump.example.com:22"
     local_forward: "LocalForward"
@@ -120,7 +123,10 @@ connections:
     compression: "Kompresi (Compression)"
     server_alive_interval: "ServerAliveInterval (detik)"
     server_alive_count_max: "ServerAliveCountMax"
+    connect_timeout: "ConnectTimeout (detik)"
     strict_host_key_checking: "StrictHostKeyChecking"
+    option_unset: "Default (Tidak Diatur)"
+    add_forward: "Tambah Aturan"
     custom_directives: "Direktif SSH Tambahan"
     custom_key_placeholder: "Direktif (mis. RequestTTY)"
     custom_value_placeholder: "Nilai (mis. yes)"
@@ -137,6 +143,9 @@ connections:
     delete: "Hapus"
     copy_ssh_command: "Salin perintah ssh"
     saved_toast: "Profil \"{alias}\" tersimpan."
+    discarded_toast: "Perubahan yang belum disimpan dibuang."
+    deleted_toast: "Profil \"{alias}\" dihapus."
+    ssh_command_copied: "Perintah ssh disalin ke papan klip."
   unsaved:
     title: "Perubahan Belum Disimpan"
     body: "Profil \"{alias}\" memiliki perubahan yang belum disimpan. Apa yang ingin Anda lakukan?"
@@ -186,6 +195,7 @@ ssh_keys:
     clear_passphrase: "Hapus Frasa Sandi Tersimpan"
     copied_toast: "Kunci publik disalin ke papan klip."
     perms_fixed_toast: "Izin terbatas telah diterapkan ke \"{name}\"."
+    delete_success_toast: "Kunci SSH \"{name}\" dihapus."
   generate:
     title: "Buat Kunci SSH Baru"
     algorithm_label: "Algoritma"
@@ -203,6 +213,9 @@ ssh_keys:
   public_key_modal:
     title: "Kunci Publik — {name}"
     copy_button: "Salin ke Papan Klip"
+  passphrase_modal:
+    title: "Simpan Frasa Sandi Kunci — {name}"
+    saved_toast: "Frasa sandi disimpan ke brankas untuk \"{name}\"."
 
 confirm:
   delete_profile:
@@ -245,16 +258,19 @@ settings:
     autolock_never: "Tidak Pernah"
     os_keyring_label: "Aktifkan buka kunci otomatis via Keyring OS"
     os_keyring_help: "Menyimpan kunci utama brankas di layanan rahasia OS Anda (opsional)."
+    keyring_unlock_prompt: "Masukkan kata sandi utama Anda untuk menyimpannya di Keyring OS."
     change_password_button: "Ubah Kata Sandi Utama"
   config:
     heading: "Konfigurasi SSH & Cadangan"
     ssh_config_path_label: "Lokasi Konfigurasi SSH"
     ssh_config_path_placeholder: "~/.ssh/config"
+    apply_path: "Terapkan"
     reset_default_path: "Gunakan Default"
     backups_heading: "Cadangan Konfigurasi Terbaru"
     backups_empty: "Belum ada cadangan otomatis yang dibuat."
     restore_backup: "Pulihkan"
     restore_confirm: "Pulihkan cadangan \"{name}\"? Konfigurasi Anda saat ini akan dicadangkan terlebih dahulu."
+    backup_restored_toast: "Cadangan \"{name}\" dipulihkan."
 
 prompts:
   title: "Permintaan Interaktif SSH"

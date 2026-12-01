@@ -868,6 +868,99 @@ impl AntTheme {
     pub fn card_header_min_height(&self) -> f32 {
         self.tokens.sizing.control_md
     }
+
+    pub fn login_card_width(&self) -> f32 {
+        self.tokens.sizing.modal_width_sm
+    }
+
+    pub fn center_card_top_space(&self) -> f32 {
+        self.tokens.spacing.xxl
+    }
+
+    pub fn scroll_list_max_height(&self) -> f32 {
+        self.tokens.sizing.modal_width_md
+    }
+
+    pub fn rich_medium(&self, text: impl Into<String>) -> RichText {
+        RichText::new(text)
+            .font(self.font_base_medium())
+            .color(self.text_primary())
+    }
+
+    pub fn rich_primary(&self, text: impl Into<String>) -> RichText {
+        RichText::new(text)
+            .font(self.font_base_medium())
+            .color(self.primary())
+    }
+
+    pub fn rich_error(&self, text: impl Into<String>) -> RichText {
+        RichText::new(text).font(self.font_sm()).color(self.error())
+    }
+
+    pub fn rich_warning(&self, text: impl Into<String>) -> RichText {
+        RichText::new(text)
+            .font(self.font_sm())
+            .color(self.warning())
+    }
+
+    pub fn rich_success(&self, text: impl Into<String>) -> RichText {
+        RichText::new(text)
+            .font(self.font_sm())
+            .color(self.success())
+    }
+
+    pub fn rich_mono_sm(&self, text: impl Into<String>) -> RichText {
+        RichText::new(text)
+            .font(self.font_mono_sm())
+            .color(self.text_secondary())
+    }
+
+    pub fn full_panel_frame(&self) -> egui::Frame {
+        egui::Frame::new()
+            .fill(self.bg_base())
+            .inner_margin(self.margin_none())
+    }
+
+    pub fn detail_scroll_frame(&self) -> egui::Frame {
+        egui::Frame::new()
+            .fill(self.bg_base())
+            .inner_margin(self.margin_lg())
+    }
+
+    pub fn topbar_frame(&self) -> egui::Frame {
+        egui::Frame::new()
+            .fill(self.bg_container())
+            .stroke(self.stroke_secondary())
+            .inner_margin(self.margin_symmetric_lg())
+    }
+
+    pub fn sidebar_frame(&self) -> egui::Frame {
+        egui::Frame::new()
+            .fill(self.bg_container())
+            .stroke(self.stroke_secondary())
+            .inner_margin(self.margin_sm())
+    }
+
+    pub fn sidebar_item_frame(&self, selected: bool) -> egui::Frame {
+        let (fill, stroke) = if selected {
+            (self.primary_bg(), self.stroke_primary())
+        } else {
+            (self.transparent(), self.stroke_none())
+        };
+        egui::Frame::new()
+            .fill(fill)
+            .stroke(stroke)
+            .corner_radius(self.radius_md())
+            .inner_margin(self.margin_symmetric_md())
+    }
+
+    pub fn code_block_frame(&self) -> egui::Frame {
+        egui::Frame::new()
+            .fill(self.bg_layout())
+            .stroke(self.stroke_secondary())
+            .corner_radius(self.radius_md())
+            .inner_margin(self.margin_md())
+    }
 }
 
 #[cfg(test)]
