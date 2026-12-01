@@ -528,7 +528,8 @@ fn set_windows_owner_only_acl(path: &Path, is_dir: bool) -> Result<(), ConfigErr
             ));
         }
 
-        let mut buf = vec![0u8; needed as usize];
+        let words = (needed as usize).div_ceil(std::mem::size_of::<u64>());
+        let mut buf = vec![0u64; words];
         if GetTokenInformation(
             token,
             TokenUser,
@@ -542,7 +543,7 @@ fn set_windows_owner_only_acl(path: &Path, is_dir: bool) -> Result<(), ConfigErr
             ));
         }
 
-        let token_user = &*(buf.as_ptr().cast::<TOKEN_USER>());
+        let token_user = std::ptr::read_unaligned(buf.as_ptr().cast::<TOKEN_USER>());
         let ea = EXPLICIT_ACCESS_W {
             grfAccessPermissions: FILE_ALL_ACCESS,
             grfAccessMode: SET_ACCESS,

@@ -221,12 +221,15 @@ fn wrong_password_vs_corrupted_header_or_truncated_file() {
         "expected CorruptedFormat for downgraded KDF params, got {err:?}"
     );
 
-    // Flipping a nonce (header AAD) byte must reject unlock and leave file untouched
+    // Flipping a nonce (header AAD) byte must reject unlock with WrongPassword and leave file untouched
     let flipped_aad_path = dir.path().join("flipped_aad.cmv");
     let mut flipped_aad = original_bytes.clone();
     flipped_aad[HEADER_LEN - 1] ^= 0x01;
     fs::write(&flipped_aad_path, &flipped_aad).expect("write flipped aad");
-    assert!(VaultStore::unlock(&flipped_aad_path, &master).is_err());
+    assert!(matches!(
+        VaultStore::unlock(&flipped_aad_path, &master),
+        Err(VaultError::WrongPassword)
+    ));
     assert_eq!(fs::read(&flipped_aad_path).unwrap(), flipped_aad);
 
     // Truncated header and truncated ciphertext -> CorruptedFormat
@@ -448,4 +451,29 @@ fn corrupt_plaintext_json_and_secret_removal_and_path_normalization() {
     assert!(session.remove_host_password("host-a"));
     assert!(!session.has_host_password("host-a"));
     assert!(!session.remove_host_password("host-a"));
+}
+
+#[cfg(unix)]
+#[test]
+fn initialize_rejects_broken_symlink_without_overwriting() {
+    let dir = TempDir::new("broken_symlink");
+    let target = dir.path().join("nonexistent_target.cmv");
+    let vault_path = dir.path().join("vault.cmv");
+    std::os::unix::fs::symlink(&target, &vault_path).expect("create dangling symlink");
+
+    let err = VaultStore::initialize(&vault_path, &secret("master-pw-123"))
+        .err()
+        .expect("initialize must reject dangling symlink");
+    assert!(
+        matches!(err, VaultError::Io(ref io_err) if io_err.kind() == std::io::ErrorKind::AlreadyExists),
+        "expected AlreadyExists for broken symlink, got {err:?}"
+    );
+    assert!(
+        fs::symlink_metadata(&vault_path)
+            .expect("symlink metadata")
+            .file_type()
+            .is_symlink(),
+        "dangling symlink must not be overwritten"
+    );
+    assert!(!target.exists(), "target must not be created");
 }

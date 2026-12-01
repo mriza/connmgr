@@ -578,3 +578,95 @@ fn validate_rejects_reserved_and_typed_keys_in_custom_directives() {
     };
     assert!(doc.upsert_host(None, &injection_draft).is_err());
 }
+
+#[test]
+fn validate_rejects_empty_typed_fields_and_embedded_quotes() {
+    let mut doc = SshConfigDoc::parse("");
+
+    for empty_val in ["", "   ", "\t "] {
+        let empty_hostname = HostDraft {
+            patterns: vec!["web-1".to_owned()],
+            hostname: Some(empty_val.to_owned()),
+            ..Default::default()
+        };
+        assert!(
+            doc.upsert_host(None, &empty_hostname).is_err(),
+            "empty HostName {empty_val:?} must be rejected"
+        );
+
+        let empty_user = HostDraft {
+            patterns: vec!["web-1".to_owned()],
+            user: Some(empty_val.to_owned()),
+            ..Default::default()
+        };
+        assert!(
+            doc.upsert_host(None, &empty_user).is_err(),
+            "empty User {empty_val:?} must be rejected"
+        );
+
+        let empty_pj = HostDraft {
+            patterns: vec!["web-1".to_owned()],
+            proxy_jump: Some(empty_val.to_owned()),
+            ..Default::default()
+        };
+        assert!(
+            doc.upsert_host(None, &empty_pj).is_err(),
+            "empty ProxyJump {empty_val:?} must be rejected"
+        );
+
+        let empty_pc = HostDraft {
+            patterns: vec!["web-1".to_owned()],
+            proxy_command: Some(empty_val.to_owned()),
+            ..Default::default()
+        };
+        assert!(
+            doc.upsert_host(None, &empty_pc).is_err(),
+            "empty ProxyCommand {empty_val:?} must be rejected"
+        );
+
+        let empty_id = HostDraft {
+            patterns: vec!["web-1".to_owned()],
+            identity_files: vec![empty_val.to_owned()],
+            ..Default::default()
+        };
+        assert!(
+            doc.upsert_host(None, &empty_id).is_err(),
+            "empty IdentityFile {empty_val:?} must be rejected"
+        );
+    }
+
+    // Embedded double quotes break quote_if_whitespace framing in CST serialization.
+    let quote_host = HostDraft {
+        patterns: vec!["web\"bad".to_owned()],
+        ..Default::default()
+    };
+    assert!(doc.upsert_host(None, &quote_host).is_err());
+
+    let quote_hostname = HostDraft {
+        patterns: vec!["web-1".to_owned()],
+        hostname: Some("10.0.0.1\" -oProxyCommand=id".to_owned()),
+        ..Default::default()
+    };
+    assert!(doc.upsert_host(None, &quote_hostname).is_err());
+
+    let quote_user = HostDraft {
+        patterns: vec!["web-1".to_owned()],
+        user: Some("alice\"bob".to_owned()),
+        ..Default::default()
+    };
+    assert!(doc.upsert_host(None, &quote_user).is_err());
+
+    let quote_pj = HostDraft {
+        patterns: vec!["web-1".to_owned()],
+        proxy_jump: Some("jump\"host".to_owned()),
+        ..Default::default()
+    };
+    assert!(doc.upsert_host(None, &quote_pj).is_err());
+
+    let quote_id = HostDraft {
+        patterns: vec!["web-1".to_owned()],
+        identity_files: vec!["~/.ssh/my\"key".to_owned()],
+        ..Default::default()
+    };
+    assert!(doc.upsert_host(None, &quote_id).is_err());
+}

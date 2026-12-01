@@ -396,17 +396,19 @@ mod platform {
         GetLastError, HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0, WAIT_TIMEOUT,
     };
     use windows_sys::Win32::Security::Authorization::{
-        EXPLICIT_ACCESS_W, NO_MULTIPLE_TRUSTEE, SET_ACCESS, SetEntriesInAclW, TRUSTEE_IS_SID,
-        TRUSTEE_IS_USER, TRUSTEE_W,
+        EXPLICIT_ACCESS_W, GetSecurityInfo, NO_MULTIPLE_TRUSTEE, SE_KERNEL_OBJECT, SET_ACCESS,
+        SetEntriesInAclW, TRUSTEE_IS_SID, TRUSTEE_IS_USER, TRUSTEE_W,
     };
     use windows_sys::Win32::Security::{
-        ACL, GetTokenInformation, InitializeSecurityDescriptor, NO_INHERITANCE,
-        SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, SetSecurityDescriptorDacl,
-        SetSecurityDescriptorOwner, TOKEN_QUERY, TOKEN_USER, TokenUser,
+        ACL, EqualSid, GetTokenInformation, InitializeSecurityDescriptor, NO_INHERITANCE,
+        OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
+        SECURITY_DESCRIPTOR, SetSecurityDescriptorDacl, SetSecurityDescriptorOwner, TOKEN_QUERY,
+        TOKEN_USER, TokenUser,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, FILE_ALL_ACCESS, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED,
-        FlushFileBuffers, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
+        FlushFileBuffers, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile, SECURITY_IDENTIFICATION,
+        SECURITY_SQOS_PRESENT, WriteFile,
     };
     use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
     use windows_sys::Win32::System::Pipes::{
@@ -511,11 +513,17 @@ mod platform {
                         0,
                         std::ptr::null(),
                         OPEN_EXISTING,
-                        FILE_FLAG_OVERLAPPED,
+                        FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
                         std::ptr::null_mut(),
                     )
                 };
                 if handle != INVALID_HANDLE_VALUE {
+                    if let Err(err) = verify_pipe_owner_sid(handle) {
+                        unsafe {
+                            CloseHandle(handle);
+                        }
+                        return Err(err);
+                    }
                     return Ok(Self {
                         handle,
                         is_server: false,
@@ -765,7 +773,14 @@ mod platform {
                                     GetOverlappedResult(current.handle, &overlapped, &mut dummy, 0)
                                 };
                                 if gor == 0 {
-                                    let err = io::Error::last_os_error();
+                                    let code = unsafe { GetLastError() };
+                                    if code == ERROR_NO_DATA {
+                                        unsafe {
+                                            let _ = DisconnectNamedPipe(current.handle);
+                                        }
+                                        continue;
+                                    }
+                                    let err = io::Error::from_raw_os_error(code as i32);
                                     let _ = tx.send(Err(err.into()));
                                     break;
                                 }
@@ -785,6 +800,11 @@ mod platform {
                                 let _ = tx.send(Err(err.into()));
                                 break;
                             }
+                        } else if err == ERROR_NO_DATA {
+                            unsafe {
+                                let _ = DisconnectNamedPipe(current.handle);
+                            }
+                            continue;
                         } else {
                             let _ = tx.send(Err(io::Error::from_raw_os_error(err as i32).into()));
                             break;
@@ -858,6 +878,80 @@ mod platform {
 
     pub(crate) fn ipc_addr_for_session(session_id: &str) -> Result<String, AskpassError> {
         Ok(format!(r"\\.\pipe\connmgr-{session_id}"))
+    }
+
+    fn verify_pipe_owner_sid(pipe_handle: HANDLE) -> Result<(), AskpassError> {
+        unsafe {
+            let mut token: HANDLE = std::ptr::null_mut();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                return Err(AskpassError::PeerAuthFailed(
+                    "OpenProcessToken failed when verifying named pipe owner".to_owned(),
+                ));
+            }
+            let _token_guard = HandleGuard(token);
+
+            let mut needed = 0u32;
+            GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut needed);
+            if needed == 0 {
+                return Err(AskpassError::PeerAuthFailed(
+                    "GetTokenInformation size query failed when verifying named pipe owner"
+                        .to_owned(),
+                ));
+            }
+
+            let words = (needed as usize).div_ceil(std::mem::size_of::<u64>());
+            let mut buf = vec![0u64; words];
+            if GetTokenInformation(
+                token,
+                TokenUser,
+                buf.as_mut_ptr().cast(),
+                needed,
+                &mut needed,
+            ) == 0
+            {
+                return Err(AskpassError::PeerAuthFailed(
+                    "GetTokenInformation failed when verifying named pipe owner".to_owned(),
+                ));
+            }
+            let token_user = std::ptr::read_unaligned(buf.as_ptr().cast::<TOKEN_USER>());
+
+            let mut owner_sid: PSID = std::ptr::null_mut();
+            let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+            let sec_status = GetSecurityInfo(
+                pipe_handle,
+                SE_KERNEL_OBJECT,
+                OWNER_SECURITY_INFORMATION,
+                &mut owner_sid,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut sd,
+            );
+            struct SdGuard(PSECURITY_DESCRIPTOR);
+            impl Drop for SdGuard {
+                fn drop(&mut self) {
+                    if !self.0.is_null() {
+                        unsafe {
+                            LocalFree(self.0 as HLOCAL);
+                        }
+                    }
+                }
+            }
+            let _sd_guard = SdGuard(sd);
+
+            if sec_status != ERROR_SUCCESS || owner_sid.is_null() {
+                return Err(AskpassError::PeerAuthFailed(format!(
+                    "GetSecurityInfo failed for named pipe owner ({sec_status})"
+                )));
+            }
+
+            if EqualSid(owner_sid, token_user.User.Sid) == 0 {
+                return Err(AskpassError::PeerAuthFailed(
+                    "named pipe owner SID does not match current user SID".to_owned(),
+                ));
+            }
+            Ok(())
+        }
     }
 
     fn create_user_only_pipe_instance(

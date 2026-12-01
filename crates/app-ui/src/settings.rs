@@ -4,6 +4,9 @@ use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static SETTINGS_TEMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 use i18n_core::LocaleCode;
 use serde::{Deserialize, Serialize};
@@ -127,18 +130,36 @@ impl AppSettings {
         let serialized = toml::to_string_pretty(self).map_err(SettingsError::Serialize)?;
 
         let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
-        if let Some(dir) = parent {
-            fs::create_dir_all(dir).map_err(|source| SettingsError::Io {
-                path: dir.to_path_buf(),
-                source,
-            })?;
+        if let Some(dir) = parent
+            && !dir.exists()
+        {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(dir)
+                    .map_err(|source| SettingsError::Io {
+                        path: dir.to_path_buf(),
+                        source,
+                    })?;
+            }
+            #[cfg(not(unix))]
+            {
+                fs::create_dir_all(dir).map_err(|source| SettingsError::Io {
+                    path: dir.to_path_buf(),
+                    source,
+                })?;
+            }
         }
 
         let file_name = path
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("settings.toml");
-        let tmp_name = format!(".{file_name}.tmp.{}", std::process::id());
+        let seq = SETTINGS_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp_name = format!(".{file_name}.tmp.{}.{seq}", std::process::id());
         let tmp_path = match parent {
             Some(dir) => dir.join(tmp_name),
             None => PathBuf::from(tmp_name),
@@ -146,7 +167,7 @@ impl AppSettings {
 
         let write_result = (|| -> io::Result<()> {
             let mut opts = OpenOptions::new();
-            opts.write(true).create(true).truncate(true);
+            opts.write(true).create_new(true);
             #[cfg(unix)]
             {
                 use std::os::unix::fs::OpenOptionsExt;

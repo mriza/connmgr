@@ -506,6 +506,11 @@ pub fn render(ctx: &egui::Context, theme: &AntTheme, state: &mut AppState) {
     if matches!(res, AntModalResult::Confirmed | AntModalResult::Cancelled)
         && state.settings_modal.pending_restore_backup.is_none()
     {
+        if res == AntModalResult::Confirmed
+            && matches!(state.settings.terminal, TerminalConfig::Custom { .. })
+        {
+            state.apply_custom_terminal();
+        }
         state.settings_modal.change_pw_current.zeroize();
         state.settings_modal.change_pw_new.zeroize();
         state.settings_modal.change_pw_confirm.zeroize();

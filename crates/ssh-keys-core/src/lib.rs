@@ -253,12 +253,38 @@ impl SshKeyManager {
         };
 
         let private_pem = private_key.to_openssh(LineEnding::LF)?;
+        let previous_private = if req.overwrite {
+            match fs::symlink_metadata(&private_path) {
+                Ok(meta) if meta.is_file() => Some(SecretBox::new(Box::new(
+                    fs::read(&private_path).map_err(|source| KeyError::Io {
+                        path: private_path.clone(),
+                        source,
+                    })?,
+                ))),
+                Ok(_) => None,
+                Err(err) if err.kind() == ErrorKind::NotFound => None,
+                Err(source) => {
+                    return Err(KeyError::Io {
+                        path: private_path.clone(),
+                        source,
+                    });
+                }
+            }
+        } else {
+            None
+        };
 
         perms::write_private_key_atomically(&private_path, private_pem.as_bytes(), req.overwrite)?;
         if let Err(err) =
             perms::write_public_key_atomically(&public_path, public_line.as_bytes(), req.overwrite)
         {
-            if !req.overwrite {
+            if let Some(prev_bytes) = previous_private {
+                let _ = perms::write_private_key_atomically(
+                    &private_path,
+                    prev_bytes.expose_secret(),
+                    true,
+                );
+            } else {
                 let _ = fs::remove_file(&private_path);
             }
             return Err(err);
@@ -373,6 +399,26 @@ fn validate_key_filename(filename: &str) -> Result<(), KeyError> {
         || filename.contains('/')
         || filename.contains('\\')
         || filename.contains('\0')
+    {
+        return Err(KeyError::InvalidFilename(filename.to_owned()));
+    }
+
+    let lower = filename.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "config"
+            | "known_hosts"
+            | "known_hosts.old"
+            | "authorized_keys"
+            | "authorized_keys2"
+            | "environment"
+            | "rc"
+            | ".ds_store"
+            | "thumbs.db"
+            | ".connmgr-backups"
+    ) || lower.ends_with(".pub")
+        || lower.ends_with(".bak")
+        || lower.contains(".connmgr.tmp.")
     {
         return Err(KeyError::InvalidFilename(filename.to_owned()));
     }

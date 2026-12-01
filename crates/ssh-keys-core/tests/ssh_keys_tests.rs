@@ -499,3 +499,96 @@ fn generate_and_inspect_rsa4096() {
     assert_eq!(discovered[0].bits, 4096);
     assert_eq!(discovered[0].algorithm, "RSA");
 }
+
+#[test]
+fn generate_rejects_reserved_ssh_filenames() {
+    let temp = TempDir::new("reserved_names");
+    let ssh_dir = temp.path().join(".ssh");
+
+    for reserved in [
+        "config",
+        "CONFIG",
+        "known_hosts",
+        "known_hosts.old",
+        "authorized_keys",
+        "authorized_keys2",
+        "environment",
+        "rc",
+        ".DS_Store",
+        "Thumbs.db",
+        ".connmgr-backups",
+        "id_ed25519.pub",
+        "id_ed25519.PUB",
+        "config.bak",
+        "x.connmgr.tmp.1",
+    ] {
+        let err = SshKeyManager::generate(&GenerateKeyRequest {
+            ssh_dir: ssh_dir.clone(),
+            filename: reserved.to_owned(),
+            algorithm: KeyAlgorithm::Ed25519,
+            comment: "reserved-test".to_owned(),
+            passphrase: None,
+            overwrite: true,
+        })
+        .expect_err(&format!("expected InvalidFilename for {reserved:?}"));
+        assert!(
+            matches!(err, KeyError::InvalidFilename(_)),
+            "expected InvalidFilename for {reserved:?}, got {err:?}"
+        );
+    }
+}
+
+#[test]
+fn generate_rolls_back_private_key_on_overwrite_pub_failure() {
+    let temp = TempDir::new("overwrite_rollback");
+    let ssh_dir = temp.path().join(".ssh");
+
+    // Overwrite rollback: create an existing key, remove its .pub and replace .pub with a directory
+    // so writing .pub fails; private key must be rolled back to its original bytes.
+    let initial = SshKeyManager::generate(&GenerateKeyRequest {
+        ssh_dir: ssh_dir.clone(),
+        filename: "id_rollback".to_owned(),
+        algorithm: KeyAlgorithm::Ed25519,
+        comment: "original".to_owned(),
+        passphrase: None,
+        overwrite: false,
+    })
+    .expect("generate initial key");
+    let orig_priv_bytes = fs::read(&initial.private_path).expect("read original private key");
+    let pub_path = initial.public_path.expect("pub path");
+    fs::remove_file(&pub_path).expect("remove .pub");
+    fs::create_dir(&pub_path).expect("replace .pub with directory to force failure");
+
+    let err = SshKeyManager::generate(&GenerateKeyRequest {
+        ssh_dir: ssh_dir.clone(),
+        filename: "id_rollback".to_owned(),
+        algorithm: KeyAlgorithm::Ed25519,
+        comment: "replacement".to_owned(),
+        passphrase: None,
+        overwrite: true,
+    })
+    .expect_err("generate must fail when .pub target is a directory");
+    let _ = err;
+    assert_eq!(
+        fs::read(&initial.private_path).expect("read private key after rollback"),
+        orig_priv_bytes,
+        "failed overwrite must roll back private key to previous bytes"
+    );
+
+    // Also when overwrite == true for a brand-new key whose .pub is a directory, private_path must not linger.
+    let fresh_pub_dir = ssh_dir.join("id_fresh_fail.pub");
+    fs::create_dir(&fresh_pub_dir).expect("create blocking .pub dir");
+    let _ = SshKeyManager::generate(&GenerateKeyRequest {
+        ssh_dir: ssh_dir.clone(),
+        filename: "id_fresh_fail".to_owned(),
+        algorithm: KeyAlgorithm::Ed25519,
+        comment: "fresh".to_owned(),
+        passphrase: None,
+        overwrite: true,
+    })
+    .expect_err("must fail when .pub is a directory");
+    assert!(
+        !ssh_dir.join("id_fresh_fail").exists(),
+        "failed fresh overwrite must not leave orphan private key"
+    );
+}

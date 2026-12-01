@@ -721,10 +721,10 @@ impl AppState {
         while let Some(req) = self.pending_prompts.pop_front() {
             let _ = req.reply_tx.send(InteractivePromptResponse::Cancel);
         }
+        self.active_sessions.clear();
         while let Ok(req) = self.prompt_rx.try_recv() {
             let _ = req.reply_tx.send(InteractivePromptResponse::Cancel);
         }
-        self.active_sessions.clear();
         self.clear_sensitive_ui_buffers();
     }
 
@@ -1751,6 +1751,15 @@ impl AppState {
     /// Polls background askpass IPC sessions and drains incoming prompts into the modal queue.
     pub fn poll_ipc(&mut self) {
         self.active_sessions.retain(|s| !s.is_finished());
+        if !self.is_unlocked() {
+            while let Some(req) = self.pending_prompts.pop_front() {
+                let _ = req.reply_tx.send(InteractivePromptResponse::Cancel);
+            }
+            while let Ok(req) = self.prompt_rx.try_recv() {
+                let _ = req.reply_tx.send(InteractivePromptResponse::Cancel);
+            }
+            return;
+        }
         while let Ok(req) = self.prompt_rx.try_recv() {
             self.pending_prompts.push_back(req);
         }
@@ -2226,6 +2235,7 @@ impl AppState {
                 });
             }
             Err(err) => {
+                self.settings_modal.pending_restore_backup = None;
                 self.settings_modal.error = Some(err.to_string());
             }
         }
@@ -2803,6 +2813,59 @@ mod tests {
             existing.draft.user.is_none(),
             "unrelated editor change must not have been written"
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn locked_vault_cancels_late_prompt_rx_and_restore_error_clears_pending_modal() {
+        let (root, paths) = temp_test_paths("lock-prompt-rx-and-restore-err");
+        let t0 = Instant::now();
+        let mut state =
+            AppState::with_keyring_and_now(paths.clone(), Box::new(MemoryKeyring::new()), t0);
+        state
+            .setup_vault("master-pass-123", "master-pass-123", false, t0)
+            .expect("setup");
+
+        state.lock_vault_manually();
+        assert!(!state.is_unlocked());
+
+        // Inject a late prompt into prompt_rx after lock -> poll_ipc must cancel it and NOT queue it.
+        let (tx, rx) = mpsc::sync_channel(1);
+        state
+            .prompt_tx
+            .send(InteractivePromptRequest {
+                kind: InteractivePromptKind::Password,
+                prompt_text: "late@host's password:".to_owned(),
+                reply_tx: tx,
+            })
+            .expect("send late prompt");
+
+        state.poll_ipc();
+        assert_eq!(
+            state.pending_prompt_count(),
+            0,
+            "locked state must never enqueue prompts from prompt_rx"
+        );
+        match rx.recv_timeout(Duration::from_secs(1)).expect("cancelled") {
+            InteractivePromptResponse::Cancel => {}
+            other => panic!("expected Cancel for late prompt while locked, got {other:?}"),
+        }
+
+        // Unlock and verify failing restore_backup clears pending_restore_backup cleanly.
+        state.unlock_vault("master-pass-123", t0).expect("unlock");
+        let missing_backup = BackupEntry {
+            path: root.join("missing.bak"),
+            timestamp_label: "missing".to_owned(),
+            size_bytes: 0,
+        };
+        state.settings_modal.pending_restore_backup = Some(missing_backup.clone());
+        state.restore_backup(&missing_backup);
+        assert!(
+            state.settings_modal.pending_restore_backup.is_none(),
+            "restore_backup failure must clear pending_restore_backup modal"
+        );
+        assert!(state.settings_modal.error.is_some());
 
         let _ = fs::remove_dir_all(&root);
     }

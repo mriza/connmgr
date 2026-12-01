@@ -11,6 +11,10 @@ pub enum ValidationError {
     InvalidAlias(String),
     /// A field contains `\r`, `\n`, `\0`, or another control character.
     ControlCharInField(&'static str),
+    /// An explicitly supplied directive field is empty or whitespace-only.
+    EmptyFieldValue(&'static str),
+    /// A field that uses double-quote framing contains an embedded `"` character.
+    InvalidQuoteInField(&'static str),
     /// A `Port` value is outside `1..=65535` or not a valid integer.
     InvalidPort(String),
     /// A numeric option (e.g. `ServerAliveInterval`, `ConnectTimeout`) is invalid.
@@ -29,6 +33,12 @@ impl fmt::Display for ValidationError {
             Self::InvalidAlias(alias) => write!(f, "invalid host alias '{alias}'"),
             Self::ControlCharInField(field) => {
                 write!(f, "control character not allowed in '{field}'")
+            }
+            Self::EmptyFieldValue(field) => {
+                write!(f, "field '{field}' cannot be empty or whitespace-only")
+            }
+            Self::InvalidQuoteInField(field) => {
+                write!(f, "double quote character '\"' is not allowed in '{field}'")
             }
             Self::InvalidPort(port) => write!(f, "invalid port '{port}' (expected 1..=65535)"),
             Self::InvalidNumericField(field) => {
@@ -85,15 +95,16 @@ pub fn validate_host_draft(draft: &HostDraft) -> Result<(), Vec<ValidationError>
         } else if pattern.is_empty()
             || pattern.starts_with('-')
             || pattern.chars().any(char::is_whitespace)
+            || pattern.contains('"')
         {
             errors.push(ValidationError::InvalidAlias(pattern.clone()));
         }
     }
 
-    check_optional_control(&draft.hostname, "HostName", &mut errors);
-    check_optional_control(&draft.user, "User", &mut errors);
-    check_optional_control(&draft.proxy_jump, "ProxyJump", &mut errors);
-    check_optional_control(&draft.proxy_command, "ProxyCommand", &mut errors);
+    validate_optional_text_field(&draft.hostname, "HostName", false, &mut errors);
+    validate_optional_text_field(&draft.user, "User", false, &mut errors);
+    validate_optional_text_field(&draft.proxy_jump, "ProxyJump", false, &mut errors);
+    validate_optional_text_field(&draft.proxy_command, "ProxyCommand", true, &mut errors);
 
     if let Some(0) = draft.port {
         errors.push(ValidationError::InvalidPort("0".to_owned()));
@@ -102,6 +113,10 @@ pub fn validate_host_draft(draft: &HostDraft) -> Result<(), Vec<ValidationError>
     for identity in &draft.identity_files {
         if has_control_char(identity) {
             errors.push(ValidationError::ControlCharInField("IdentityFile"));
+        } else if identity.trim().is_empty() {
+            errors.push(ValidationError::EmptyFieldValue("IdentityFile"));
+        } else if identity.contains('"') {
+            errors.push(ValidationError::InvalidQuoteInField("IdentityFile"));
         }
     }
 
@@ -165,15 +180,20 @@ pub(crate) fn is_reserved_custom_directive_key(keyword: &str) -> bool {
     )
 }
 
-fn check_optional_control(
+fn validate_optional_text_field(
     value: &Option<String>,
     field: &'static str,
+    allow_quotes: bool,
     errors: &mut Vec<ValidationError>,
 ) {
-    if let Some(text) = value
-        && has_control_char(text)
-    {
-        errors.push(ValidationError::ControlCharInField(field));
+    if let Some(text) = value {
+        if has_control_char(text) {
+            errors.push(ValidationError::ControlCharInField(field));
+        } else if text.trim().is_empty() {
+            errors.push(ValidationError::EmptyFieldValue(field));
+        } else if !allow_quotes && text.contains('"') {
+            errors.push(ValidationError::InvalidQuoteInField(field));
+        }
     }
 }
 

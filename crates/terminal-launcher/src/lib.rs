@@ -672,10 +672,7 @@ fn build_command_with_env(
                     expanded.push("--launch-ssh".to_owned());
                     expanded.push(session_id.to_owned());
                 } else {
-                    expanded.push(
-                        arg.replace("{exe}", &helper_str)
-                            .replace("{session_id}", session_id),
-                    );
+                    expanded.push(expand_custom_arg(arg, &helper_str, session_id));
                 }
             }
 
@@ -777,6 +774,27 @@ fn macos_applescript_args(app_body: &str, helper: String, sid: String) -> Vec<St
 
 fn escape_powershell_single_quoted(value: &str) -> String {
     value.replace('\'', "''")
+}
+
+fn expand_custom_arg(template: &str, helper_exe: &str, session_id: &str) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let after_open = &rest[open..];
+        if let Some(tail) = after_open.strip_prefix("{exe}") {
+            out.push_str(helper_exe);
+            rest = tail;
+        } else if let Some(tail) = after_open.strip_prefix("{session_id}") {
+            out.push_str(session_id);
+            rest = tail;
+        } else {
+            out.push('{');
+            rest = &after_open[1..];
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 #[cfg(test)]
@@ -1439,6 +1457,33 @@ mod tests {
             LaunchError::InvalidSessionId
                 .to_string()
                 .contains("session")
+        );
+    }
+
+    #[test]
+    fn custom_terminal_expands_placeholders_in_single_pass() {
+        let helper = Path::new("/opt/{session_id}/connmgr-helper");
+        let cfg = TerminalConfig::Custom {
+            executable: PathBuf::from("/usr/local/bin/my-term"),
+            args: vec![
+                "-e".into(),
+                "{exe}".into(),
+                "--launch-ssh".into(),
+                "{session_id}".into(),
+            ],
+        };
+
+        let cmd = TerminalLauncher::build_command(&cfg, helper, VALID_SESSION_ID)
+            .expect("single-pass placeholder expansion");
+        assert_eq!(
+            cmd.args,
+            vec![
+                "-e",
+                "/opt/{session_id}/connmgr-helper",
+                "--launch-ssh",
+                VALID_SESSION_ID,
+            ],
+            "substituted {{exe}} value must not be re-scanned for {{session_id}}"
         );
     }
 }

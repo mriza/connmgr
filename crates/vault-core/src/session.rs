@@ -78,10 +78,12 @@ struct VaultPayload {
 
 impl Drop for VaultPayload {
     fn drop(&mut self) {
-        for (_, mut secret) in std::mem::take(&mut self.host_passwords) {
+        for (mut key, mut secret) in std::mem::take(&mut self.host_passwords) {
+            key.zeroize();
             secret.zeroize();
         }
-        for (_, mut secret) in std::mem::take(&mut self.key_passphrases) {
+        for (mut key, mut secret) in std::mem::take(&mut self.key_passphrases) {
+            key.zeroize();
             secret.zeroize();
         }
     }
@@ -113,7 +115,7 @@ impl VaultStore {
         path: &Path,
         master_password: &SecretString,
     ) -> Result<VaultSession, VaultError> {
-        if path.exists() {
+        if fs::symlink_metadata(path).is_ok() {
             return Err(VaultError::Io(std::io::Error::new(
                 ErrorKind::AlreadyExists,
                 "vault file already exists",
@@ -130,7 +132,7 @@ impl VaultStore {
             key_passphrases: BTreeMap::new(),
         };
 
-        write_encrypted_session(
+        write_encrypted_session_exclusive(
             &session.path,
             &session.header,
             &session.derived_key,
@@ -190,13 +192,53 @@ impl VaultStore {
     }
 }
 
+/// Zeroizing map key wrapper so host aliases and key paths are wiped when dropped or removed.
+#[derive(Clone, PartialEq, Eq)]
+struct SecretMapKey(Zeroizing<String>);
+
+impl PartialOrd for SecretMapKey {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for SecretMapKey {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.as_str().cmp(other.0.as_str())
+    }
+}
+
+impl SecretMapKey {
+    fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl From<&str> for SecretMapKey {
+    fn from(s: &str) -> Self {
+        Self(Zeroizing::new(s.to_owned()))
+    }
+}
+
+impl From<String> for SecretMapKey {
+    fn from(s: String) -> Self {
+        Self(Zeroizing::new(s))
+    }
+}
+
+impl std::borrow::Borrow<str> for SecretMapKey {
+    fn borrow(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
 /// Unlocked in-memory credential session backed by an encrypted `CMVAULT1` file.
 pub struct VaultSession {
     path: PathBuf,
     header: VaultHeader,
     derived_key: Zeroizing<[u8; KEY_LEN]>,
-    host_passwords: BTreeMap<String, SecretString>,
-    key_passphrases: BTreeMap<String, SecretString>,
+    host_passwords: BTreeMap<SecretMapKey, SecretString>,
+    key_passphrases: BTreeMap<SecretMapKey, SecretString>,
 }
 
 impl ZeroizeOnDrop for VaultSession {}
@@ -212,7 +254,7 @@ impl Drop for VaultSession {
 impl VaultSession {
     /// Stores or replaces the login password for canonical `Host` `alias`.
     pub fn set_host_password(&mut self, alias: &str, pw: SecretString) {
-        self.host_passwords.insert(alias.to_owned(), pw);
+        self.host_passwords.insert(SecretMapKey::from(alias), pw);
     }
 
     /// Returns the stored login password for `alias`, if present.
@@ -238,32 +280,33 @@ impl VaultSession {
         let Some(secret) = self.host_passwords.remove(old) else {
             return false;
         };
-        self.host_passwords.insert(new.to_owned(), secret);
+        self.host_passwords.insert(SecretMapKey::from(new), secret);
         true
     }
 
     /// Stores or replaces the passphrase for the private key at `key_path`.
     pub fn set_key_passphrase(&mut self, key_path: &Path, pp: SecretString) {
         let canonical = canonicalize_key_path(key_path);
-        self.key_passphrases.insert(canonical, pp);
+        self.key_passphrases
+            .insert(SecretMapKey::from(canonical), pp);
     }
 
     /// Returns the stored passphrase for the private key at `key_path`, if present.
     pub fn get_key_passphrase(&self, key_path: &Path) -> Option<&SecretString> {
         let canonical = canonicalize_key_path(key_path);
-        self.key_passphrases.get(&canonical)
+        self.key_passphrases.get(canonical.as_str())
     }
 
     /// Removes the stored passphrase for `key_path`, returning `true` if one existed.
     pub fn remove_key_passphrase(&mut self, key_path: &Path) -> bool {
         let canonical = canonicalize_key_path(key_path);
-        self.key_passphrases.remove(&canonical).is_some()
+        self.key_passphrases.remove(canonical.as_str()).is_some()
     }
 
     /// Returns `true` if a passphrase is stored for `key_path`.
     pub fn has_key_passphrase(&self, key_path: &Path) -> bool {
         let canonical = canonicalize_key_path(key_path);
-        self.key_passphrases.contains_key(&canonical)
+        self.key_passphrases.contains_key(canonical.as_str())
     }
 
     /// Verifies `current`, rekeys the vault with `next` and a fresh salt, and saves atomically.
@@ -312,44 +355,74 @@ impl VaultSession {
     }
 }
 
-fn drain_secret_map(src: &mut BTreeMap<String, String>) -> BTreeMap<String, SecretString> {
+fn drain_secret_map(src: &mut BTreeMap<String, String>) -> BTreeMap<SecretMapKey, SecretString> {
     let taken = std::mem::take(src);
     let mut out = BTreeMap::new();
-    for (k, mut v) in taken {
+    for (mut k, mut v) in taken {
+        let key = SecretMapKey::from(k.as_str());
         let secret = SecretString::from(v.as_str());
+        k.zeroize();
         v.zeroize();
-        out.insert(k, secret);
+        out.insert(key, secret);
     }
     out
+}
+
+fn serialize_and_encrypt_session(
+    header: &VaultHeader,
+    derived_key: &Zeroizing<[u8; KEY_LEN]>,
+    host_passwords: &BTreeMap<SecretMapKey, SecretString>,
+    key_passphrases: &BTreeMap<SecretMapKey, SecretString>,
+) -> Result<Vec<u8>, VaultError> {
+    let mut payload = VaultPayload::default();
+    let mut estimated_cap = 64usize;
+    for (alias, secret) in host_passwords {
+        let s = secret.expose_secret();
+        estimated_cap = estimated_cap.saturating_add(alias.as_str().len() * 2 + s.len() * 2 + 16);
+        payload
+            .host_passwords
+            .insert(alias.as_str().to_owned(), s.to_owned());
+    }
+    for (key_path, secret) in key_passphrases {
+        let s = secret.expose_secret();
+        estimated_cap =
+            estimated_cap.saturating_add(key_path.as_str().len() * 2 + s.len() * 2 + 16);
+        payload
+            .key_passphrases
+            .insert(key_path.as_str().to_owned(), s.to_owned());
+    }
+
+    // Pre-size the Zeroizing buffer so serde_json does not leave secret fragments in reallocated chunks.
+    let mut plaintext = Zeroizing::new(Vec::with_capacity(estimated_cap));
+    serde_json::to_writer(&mut *plaintext, &payload)
+        .map_err(|_| VaultError::CorruptedFormat("failed to serialize vault payload"))?;
+    drop(payload);
+
+    encrypt_with_key(derived_key, header, &plaintext)
 }
 
 fn write_encrypted_session(
     path: &Path,
     header: &VaultHeader,
     derived_key: &Zeroizing<[u8; KEY_LEN]>,
-    host_passwords: &BTreeMap<String, SecretString>,
-    key_passphrases: &BTreeMap<String, SecretString>,
+    host_passwords: &BTreeMap<SecretMapKey, SecretString>,
+    key_passphrases: &BTreeMap<SecretMapKey, SecretString>,
 ) -> Result<(), VaultError> {
-    let mut payload = VaultPayload::default();
-    for (alias, secret) in host_passwords {
-        payload
-            .host_passwords
-            .insert(alias.clone(), secret.expose_secret().to_owned());
-    }
-    for (key_path, secret) in key_passphrases {
-        payload
-            .key_passphrases
-            .insert(key_path.clone(), secret.expose_secret().to_owned());
-    }
-
-    let plaintext = Zeroizing::new(
-        serde_json::to_vec(&payload)
-            .map_err(|_| VaultError::CorruptedFormat("failed to serialize vault payload"))?,
-    );
-    drop(payload);
-
-    let file_bytes = encrypt_with_key(derived_key, header, &plaintext)?;
+    let file_bytes =
+        serialize_and_encrypt_session(header, derived_key, host_passwords, key_passphrases)?;
     write_atomic_private_file(path, &file_bytes)
+}
+
+fn write_encrypted_session_exclusive(
+    path: &Path,
+    header: &VaultHeader,
+    derived_key: &Zeroizing<[u8; KEY_LEN]>,
+    host_passwords: &BTreeMap<SecretMapKey, SecretString>,
+    key_passphrases: &BTreeMap<SecretMapKey, SecretString>,
+) -> Result<(), VaultError> {
+    let file_bytes =
+        serialize_and_encrypt_session(header, derived_key, host_passwords, key_passphrases)?;
+    write_exclusive_private_file(path, &file_bytes)
 }
 
 /// Canonicalizes `key_path` when it exists on disk, or normalizes against the nearest existing ancestor.
@@ -465,6 +538,61 @@ fn write_atomic_private_file(target: &Path, bytes: &[u8]) -> Result<(), VaultErr
     if let Err(err) = fs::rename(&tmp_path, target) {
         let _ = fs::remove_file(&tmp_path);
         return Err(VaultError::Io(err));
+    }
+
+    #[cfg(unix)]
+    if let Ok(dir) = fs::File::open(parent) {
+        let _ = dir.sync_all();
+    }
+
+    Ok(())
+}
+
+fn write_exclusive_private_file(target: &Path, bytes: &[u8]) -> Result<(), VaultError> {
+    if fs::symlink_metadata(target).is_ok() {
+        return Err(VaultError::Io(std::io::Error::new(
+            ErrorKind::AlreadyExists,
+            "vault file already exists",
+        )));
+    }
+
+    let parent = parent_dir(target);
+    ensure_private_dir(parent)?;
+
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("vault.cmv");
+    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(
+        ".{file_name}.connmgr.tmp.{}.{seq}",
+        std::process::id()
+    ));
+
+    if let Err(err) = write_new_private_file(&tmp_path, bytes) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    match fs::hard_link(&tmp_path, target) {
+        Ok(()) => {
+            let _ = fs::remove_file(&tmp_path);
+        }
+        Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(VaultError::Io(std::io::Error::new(
+                ErrorKind::AlreadyExists,
+                "vault file already exists",
+            )));
+        }
+        Err(err) if err.kind() == ErrorKind::Unsupported => {
+            let _ = fs::remove_file(&tmp_path);
+            write_new_private_file(target, bytes)?;
+        }
+        Err(err) => {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(VaultError::Io(err));
+        }
     }
 
     #[cfg(unix)]
@@ -659,4 +787,50 @@ fn set_windows_owner_only_acl(path: &Path, is_dir: bool) -> Result<(), VaultErro
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serialize_and_drain_zeroize_keys_and_values() {
+        let mut payload = VaultPayload::default();
+        payload
+            .host_passwords
+            .insert("prod-secret-host".to_owned(), "super-pw".to_owned());
+        payload
+            .key_passphrases
+            .insert("/home/user/.ssh/id_priv".to_owned(), "key-pp".to_owned());
+
+        let hosts = drain_secret_map(&mut payload.host_passwords);
+        let keys = drain_secret_map(&mut payload.key_passphrases);
+        assert!(payload.host_passwords.is_empty());
+        assert!(payload.key_passphrases.is_empty());
+
+        let header = VaultHeader::new_random();
+        let key = Zeroizing::new([0x42u8; KEY_LEN]);
+        let encrypted =
+            serialize_and_encrypt_session(&header, &key, &hosts, &keys).expect("encrypt");
+        let (parsed_header, ciphertext) = parse_header(&encrypted).expect("parse header");
+        let decrypted =
+            decrypt_with_key(&key, &encrypted[..HEADER_LEN], &parsed_header, ciphertext)
+                .expect("decrypt");
+        let round_trip: VaultPayload =
+            serde_json::from_slice(&decrypted).expect("deserialize round trip");
+        assert_eq!(
+            round_trip
+                .host_passwords
+                .get("prod-secret-host")
+                .map(String::as_str),
+            Some("super-pw")
+        );
+        assert_eq!(
+            round_trip
+                .key_passphrases
+                .get("/home/user/.ssh/id_priv")
+                .map(String::as_str),
+            Some("key-pp")
+        );
+    }
 }

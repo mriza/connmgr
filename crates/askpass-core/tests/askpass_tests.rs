@@ -680,3 +680,35 @@ fn askpass_rejects_wrong_token_and_handles_confirm_false() {
         0,
     );
 }
+
+#[test]
+fn prompt_classifier_uses_word_boundaries_for_otp_and_2fa() {
+    for host_pw_prompt in [
+        "rootpw@host's password:",
+        "botpress@prod.internal's password:",
+        "s2fa@bastion's password:",
+        "otp@example.com's password:",
+        "user@2fa.example.com's password:",
+    ] {
+        assert_eq!(
+            classify_ssh_prompt(host_pw_prompt),
+            PromptClass::HostPassword,
+            "prompt {host_pw_prompt:?} must classify as HostPassword, not Otp"
+        );
+    }
+
+    for otp_prompt in [
+        "Enter OTP:",
+        "OTP code for bastion:",
+        "2FA verification:",
+        "Enter 2FA token:",
+        "Verification code:",
+        "One-time password (OATH) for user:",
+    ] {
+        assert_eq!(
+            classify_ssh_prompt(otp_prompt),
+            PromptClass::Otp,
+            "prompt {otp_prompt:?} must classify as Otp"
+        );
+    }
+}

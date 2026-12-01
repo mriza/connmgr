@@ -499,11 +499,15 @@ pub fn classify_ssh_prompt(prompt: &str) -> PromptClass {
         return PromptClass::KeyPassphrase(extract_key_path(trimmed));
     }
 
+    if lower.contains("'s password:") {
+        return PromptClass::HostPassword;
+    }
+
     if lower.contains("verification code")
         || lower.contains("one-time password")
-        || lower.contains("otp")
+        || contains_ascii_word(&lower, "otp")
         || lower.contains("two-factor")
-        || lower.contains("2fa")
+        || contains_ascii_word(&lower, "2fa")
         || lower.contains("passcode")
         || lower.contains("security code")
         || lower.contains("authenticator")
@@ -511,15 +515,26 @@ pub fn classify_ssh_prompt(prompt: &str) -> PromptClass {
         return PromptClass::Otp;
     }
 
-    if lower.contains("'s password:")
-        || lower.ends_with("password:")
-        || lower.contains("password for ")
-        || lower == "password"
-    {
+    if lower.ends_with("password:") || lower.contains("password for ") || lower == "password" {
         return PromptClass::HostPassword;
     }
 
     PromptClass::Unknown
+}
+
+fn contains_ascii_word(haystack: &str, word: &str) -> bool {
+    haystack.match_indices(word).any(|(idx, _)| {
+        let before_ok = haystack[..idx]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric());
+        let end = idx + word.len();
+        let after_ok = haystack[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_alphanumeric());
+        before_ok && after_ok
+    })
 }
 
 fn extract_key_path(prompt: &str) -> Option<String> {
@@ -603,7 +618,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     for (&x, &y) in a.iter().zip(b.iter()) {
         diff |= x ^ y;
     }
-    diff == 0
+    std::hint::black_box(diff) == 0
 }
 
 /// Internal trampoline client helpers used by the `connmgr-helper` companion binary.
