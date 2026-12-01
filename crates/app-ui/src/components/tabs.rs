@@ -62,24 +62,7 @@ pub fn ant_tabs<T: PartialEq + Clone>(
                 );
                 let label_size =
                     Vec2::new(measured.size().x, measured.size().y.max(theme.control_sm()));
-                let (label_rect, label_resp) = ui.allocate_exact_size(label_size, Sense::click());
-                let hovered = label_resp.hovered();
-
-                let color = if is_active {
-                    theme.primary()
-                } else if hovered {
-                    theme.primary_hover()
-                } else {
-                    theme.text_secondary()
-                };
-                let galley = ui
-                    .painter()
-                    .layout_no_wrap(item.label.to_owned(), font, color);
-                let text_pos = Pos2::new(
-                    label_rect.left(),
-                    label_rect.center().y - (galley.size().y * 0.5),
-                );
-                ui.painter().galley(text_pos, galley, color);
+                let (label_rect, _) = ui.allocate_exact_size(label_size, Sense::empty());
 
                 if let Some(count) = item.badge {
                     let badge_color = if is_active {
@@ -90,10 +73,10 @@ pub fn ant_tabs<T: PartialEq + Clone>(
                     ant_badge(ui, theme, AntBadgeContent::Count(count), badge_color, None);
                 }
 
-                (label_resp, hovered)
+                label_rect
             });
 
-            let (label_resp, label_hovered) = tab_group.inner;
+            let label_rect = tab_group.inner;
             let tab_rect = tab_group
                 .response
                 .rect
@@ -103,7 +86,23 @@ pub fn ant_tabs<T: PartialEq + Clone>(
                 ui.scope_id().with(("ant_tab", idx)),
                 Sense::click(),
             );
-            let hovered = label_hovered || resp.hovered();
+            let hovered = resp.hovered();
+
+            let color = if is_active {
+                theme.primary()
+            } else if hovered {
+                theme.primary_hover()
+            } else {
+                theme.text_secondary()
+            };
+            let galley = ui
+                .painter()
+                .layout_no_wrap(item.label.to_owned(), font, color);
+            let text_pos = Pos2::new(
+                label_rect.left(),
+                label_rect.center().y - (galley.size().y * 0.5),
+            );
+            ui.painter().galley(text_pos, galley, color);
 
             if hovered {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -120,7 +119,7 @@ pub fn ant_tabs<T: PartialEq + Clone>(
                 );
             }
 
-            if (resp.clicked() || label_resp.clicked()) && !is_active {
+            if resp.clicked() && !is_active {
                 *active = item.value.clone();
                 changed = true;
             }

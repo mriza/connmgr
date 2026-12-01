@@ -9,8 +9,9 @@ use std::sync::Arc;
 
 use design_tokens::{DesignTokens, HexColor, ThemeVariant};
 use egui::{
-    Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, RichText, Shadow,
-    Stroke, Style, TextStyle, Theme, ThemePreference, Vec2, Visuals, epaint::text::FontTweak,
+    Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Painter, Pos2,
+    Rect, RichText, Shadow, Shape, Stroke, Style, TextStyle, Theme, ThemePreference, Vec2, Visuals,
+    epaint::text::FontTweak,
 };
 
 use crate::settings::ThemeMode;
@@ -407,6 +408,85 @@ impl AntTheme {
     /// Muted fill color for buttons in loading state.
     pub fn loading_fill(&self, base: Color32) -> Color32 {
         base.gamma_multiply(0.75)
+    }
+
+    /// Disables egui's multiplicative `disabled_alpha` inside a local scope when
+    /// a widget already applies explicit Ant Design disabled token colors.
+    pub fn use_explicit_disabled_tokens(&self, style: &mut Style) {
+        style.visuals.disabled_alpha = 1.0;
+    }
+
+    /// Paints a dashed rounded-rectangle border using theme dash/gap lengths.
+    pub fn paint_dashed_rect(
+        &self,
+        painter: &Painter,
+        rect: Rect,
+        radius: CornerRadius,
+        stroke: Stroke,
+    ) {
+        let inset_rect = rect.shrink(stroke.width * 0.5);
+        if inset_rect.width() <= 0.0 || inset_rect.height() <= 0.0 {
+            return;
+        }
+        let max_r = (inset_rect.width() * 0.5).min(inset_rect.height() * 0.5);
+        let r_nw = f32::from(radius.nw).min(max_r);
+        let r_ne = f32::from(radius.ne).min(max_r);
+        let r_se = f32::from(radius.se).min(max_r);
+        let r_sw = f32::from(radius.sw).min(max_r);
+
+        let mut points = Vec::with_capacity(21);
+        let push_arc = |pts: &mut Vec<Pos2>, center: Pos2, r: f32, start_deg: f32, end_deg: f32| {
+            if r <= 0.0 {
+                pts.push(center);
+                return;
+            }
+            const STEPS: usize = 4;
+            for i in 0..=STEPS {
+                let t = i as f32 / STEPS as f32;
+                let angle = (start_deg + (end_deg - start_deg) * t).to_radians();
+                pts.push(Pos2::new(
+                    center.x + r * angle.cos(),
+                    center.y + r * angle.sin(),
+                ));
+            }
+        };
+
+        // Clockwise from top-left corner
+        push_arc(
+            &mut points,
+            Pos2::new(inset_rect.left() + r_nw, inset_rect.top() + r_nw),
+            r_nw,
+            180.0,
+            270.0,
+        );
+        push_arc(
+            &mut points,
+            Pos2::new(inset_rect.right() - r_ne, inset_rect.top() + r_ne),
+            r_ne,
+            270.0,
+            360.0,
+        );
+        push_arc(
+            &mut points,
+            Pos2::new(inset_rect.right() - r_se, inset_rect.bottom() - r_se),
+            r_se,
+            0.0,
+            90.0,
+        );
+        push_arc(
+            &mut points,
+            Pos2::new(inset_rect.left() + r_sw, inset_rect.bottom() - r_sw),
+            r_sw,
+            90.0,
+            180.0,
+        );
+        if let Some(&first) = points.first() {
+            points.push(first);
+        }
+
+        let dash = self.space_xxs();
+        let gap = self.space_xxs();
+        painter.extend(Shape::dashed_line(&points, stroke, dash, gap));
     }
 
     // --- Typography Accessors ---

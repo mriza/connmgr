@@ -109,7 +109,15 @@ pub fn ant_modal(
             ui.horizontal(|ui| {
                 ui.label(theme.rich_heading(opts.title));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ant_button(ui, theme, "×", AntButtonOptions::text()).clicked() {
+                    if ant_button(
+                        ui,
+                        theme,
+                        "×",
+                        AntButtonOptions::text().disabled(opts.confirm_loading),
+                    )
+                    .clicked()
+                        && !opts.confirm_loading
+                    {
                         result = AntModalResult::Cancelled;
                     }
                 });

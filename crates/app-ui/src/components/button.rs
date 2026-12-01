@@ -107,6 +107,16 @@ impl AntButtonOptions {
         }
     }
 
+    pub const fn dashed() -> Self {
+        Self {
+            variant: AntButtonVariant::Dashed,
+            size: AntControlSize::Middle,
+            disabled: false,
+            loading: false,
+            min_width: None,
+        }
+    }
+
     pub const fn size(mut self, size: AntControlSize) -> Self {
         self.size = size;
         self
@@ -199,19 +209,33 @@ pub fn ant_button(
         None => theme.button_min_size(height),
     };
 
+    let is_dashed = opts.variant == AntButtonVariant::Dashed;
+    let is_frameless = matches!(
+        opts.variant,
+        AntButtonVariant::Text | AntButtonVariant::Link
+    );
+
     let response = ui
         .scope(|ui| {
             let style = ui.style_mut();
+            if opts.disabled {
+                // Keep exact Ant Design disabled tokens without double-multiplying opacity.
+                theme.use_explicit_disabled_tokens(style);
+            }
             style.spacing.button_padding = Vec2::new(theme.space_md(), theme.space_xxs());
             let widgets = &mut style.visuals.widgets;
 
-            widgets.noninteractive.weak_bg_fill = if opts.disabled {
+            widgets.noninteractive.weak_bg_fill = if is_frameless {
+                theme.transparent()
+            } else if opts.disabled {
                 theme.bg_layout()
             } else {
                 rest_fill
             };
             widgets.noninteractive.bg_fill = widgets.noninteractive.weak_bg_fill;
-            widgets.noninteractive.bg_stroke = if opts.disabled {
+            widgets.noninteractive.bg_stroke = if is_dashed || is_frameless {
+                theme.stroke_none()
+            } else if opts.disabled {
                 theme.stroke_secondary()
             } else {
                 rest_stroke
@@ -221,13 +245,21 @@ pub fn ant_button(
 
             widgets.inactive.weak_bg_fill = rest_fill;
             widgets.inactive.bg_fill = rest_fill;
-            widgets.inactive.bg_stroke = rest_stroke;
+            widgets.inactive.bg_stroke = if is_dashed {
+                theme.stroke_none()
+            } else {
+                rest_stroke
+            };
             widgets.inactive.fg_stroke = theme.stroke_with_color(effective_fg);
             widgets.inactive.corner_radius = theme.radius_md();
 
             widgets.hovered.weak_bg_fill = hover_fill;
             widgets.hovered.bg_fill = hover_fill;
-            widgets.hovered.bg_stroke = hover_stroke;
+            widgets.hovered.bg_stroke = if is_dashed {
+                theme.stroke_none()
+            } else {
+                hover_stroke
+            };
             widgets.hovered.fg_stroke = theme.stroke_with_color(match opts.variant {
                 AntButtonVariant::Default | AntButtonVariant::Dashed => theme.primary_hover(),
                 AntButtonVariant::Link => theme.primary_hover(),
@@ -237,7 +269,11 @@ pub fn ant_button(
 
             widgets.active.weak_bg_fill = active_fill;
             widgets.active.bg_fill = active_fill;
-            widgets.active.bg_stroke = active_stroke;
+            widgets.active.bg_stroke = if is_dashed {
+                theme.stroke_none()
+            } else {
+                active_stroke
+            };
             widgets.active.fg_stroke = theme.stroke_with_color(match opts.variant {
                 AntButtonVariant::Default | AntButtonVariant::Dashed => theme.primary_active(),
                 AntButtonVariant::Link => theme.primary_active(),
@@ -245,17 +281,19 @@ pub fn ant_button(
             });
             widgets.active.corner_radius = theme.radius_md();
 
-            let frame_visible = !matches!(
-                opts.variant,
-                AntButtonVariant::Text | AntButtonVariant::Link
-            );
+            let frame_visible = !is_frameless;
 
             if opts.loading {
                 let loading_text = RichText::new(label).font(font.clone()).color(effective_fg);
                 let loading_fill = theme.loading_fill(rest_fill);
-                Frame::new()
+                let frame_stroke = if is_dashed {
+                    theme.stroke_none()
+                } else {
+                    rest_stroke
+                };
+                let resp = Frame::new()
                     .fill(loading_fill)
-                    .stroke(rest_stroke)
+                    .stroke(frame_stroke)
                     .corner_radius(theme.radius_md())
                     .inner_margin(theme.margin_symmetric_md())
                     .show(ui, |ui| {
@@ -268,7 +306,16 @@ pub fn ant_button(
                             ui.label(loading_text);
                         });
                     })
-                    .response
+                    .response;
+                if is_dashed {
+                    theme.paint_dashed_rect(
+                        ui.painter(),
+                        resp.rect,
+                        theme.radius_md(),
+                        rest_stroke,
+                    );
+                }
+                resp
             } else {
                 let mut text = RichText::new(label).font(font);
                 if opts.disabled {
@@ -279,6 +326,23 @@ pub fn ant_button(
                     .corner_radius(theme.radius_md())
                     .frame(frame_visible);
                 let resp = ui.add_enabled(interactive, button);
+                if is_dashed {
+                    let dashed_stroke = if opts.disabled {
+                        theme.stroke_secondary()
+                    } else if resp.is_pointer_button_down_on() {
+                        active_stroke
+                    } else if resp.hovered() {
+                        hover_stroke
+                    } else {
+                        rest_stroke
+                    };
+                    theme.paint_dashed_rect(
+                        ui.painter(),
+                        resp.rect,
+                        theme.radius_md(),
+                        dashed_stroke,
+                    );
+                }
                 if opts.disabled && resp.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::NotAllowed);
                 } else if interactive && resp.hovered() {

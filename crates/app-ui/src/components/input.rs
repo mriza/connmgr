@@ -97,6 +97,10 @@ pub fn ant_input(
     };
 
     ui.scope(|ui| {
+        if opts.disabled {
+            // Keep exact Ant Design disabled tokens without double-multiplying opacity.
+            theme.use_explicit_disabled_tokens(ui.style_mut());
+        }
         let widgets = &mut ui.style_mut().visuals.widgets;
         let idle_stroke = if opts.error {
             theme.stroke_error()

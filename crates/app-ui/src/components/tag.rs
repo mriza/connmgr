@@ -95,14 +95,14 @@ pub fn ant_badge(
     content: AntBadgeContent,
     color: AntSemanticColor,
     label: Option<&str>,
-) {
+) -> egui::Response {
     let accent = color.solid_accent(theme);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing = theme.item_spacing_xs();
         match content {
             AntBadgeContent::Dot => {
                 let radius = theme.badge_dot_radius();
-                let (rect, _) = ui.allocate_exact_size(Vec2::splat(radius * 2.0), Sense::hover());
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(radius * 2.0), Sense::empty());
                 ui.painter().circle_filled(rect.center(), radius, accent);
             }
             AntBadgeContent::Count(count) => {
@@ -111,25 +111,25 @@ pub fn ant_badge(
                 } else {
                     count.to_string()
                 };
-                Frame::new()
-                    .fill(accent)
-                    .corner_radius(theme.radius_pill())
-                    .inner_margin(theme.margin_symmetric_sm())
-                    .show(ui, |ui| {
-                        ui.set_min_size(theme.badge_min_size());
-                        ui.centered_and_justified(|ui| {
-                            ui.label(
-                                RichText::new(display)
-                                    .font(theme.font_xs())
-                                    .color(theme.text_on_primary()),
-                            );
-                        });
-                    });
+                let galley =
+                    ui.painter()
+                        .layout_no_wrap(display, theme.font_xs(), theme.text_on_primary());
+                let min = theme.badge_min_size();
+                let pill_size = Vec2::new(
+                    (galley.size().x + theme.space_xs() * 2.0).max(min.x),
+                    (galley.size().y + theme.space_xxs()).max(min.y),
+                );
+                let (rect, _) = ui.allocate_exact_size(pill_size, Sense::empty());
+                ui.painter().rect_filled(rect, theme.radius_pill(), accent);
+                let text_pos = rect.center() - galley.size() * 0.5;
+                ui.painter()
+                    .galley(text_pos, galley, theme.text_on_primary());
             }
         }
 
         if let Some(text) = label {
             ui.label(theme.rich_text(text));
         }
-    });
+    })
+    .response
 }
